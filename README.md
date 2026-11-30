@@ -123,8 +123,12 @@ Agent 工具提交的是会话当前的工作目录：不传 `paths` 就是所�
 - HTTP 接口是 DSH 自带 web 服务上的
   `POST /dsh-git-commit/api/<status|preview|diff|commit|discover|init|read|write|rollback|
   config|branches|fetch|pull|push|checkout|branch|merge|rebase|compare|tracking|stash|
-  remotes|remote>`。只接受同源（或回环）请求，只接受 JSON。每个分支类和同步类接口都会顺带
-  返回一份新的 `status`，面板执行完不用再发一次请求。
+  remotes|remote>`，只接受 JSON。每个请求都会先过 DSH 的准入校验：路由按
+  `auth: 'required'` 注册，由宿主的 web 服务在派发前完成鉴权；同时插件也会调用
+  `ctx.connection` 的 `requestRejection`（0.2.3 起为 `admit`）再确认一次，宿主判定拒绝时
+  直接按原状态码返回。在此之上插件仍保留自己的同源围栏（只接受同源或回环请求），
+  因此宿主校验缺失、报错或返回非预期结果时一律拒绝，而不是放行。
+  每个分支类和同步类接口都会顺带返回一份新的 `status`，面板执行完不用再发一次请求。
 - `remote` 接口会用 `git ls-remote --heads` 探测每个新增或改过地址的 URL，git 报告终端提问
   被禁用时返回 `needsAuth`，并指明是哪一行需要。写入凭据走 `git credential approve`，密钥
   只存在于传给 git 标准输入的那段文本里：不进响应、不进日志、也不写进仓库配置。只有 http(s)
@@ -171,10 +175,13 @@ Agent 工具提交的是会话当前的工作目录：不传 `paths` 就是所�
 - `cordis.patch.yml` — 插件包配置行。
 - `locale/{en,zh}.json` — 插件管理页的标题和说明。
 - `README.md` / `README_en.md` — 本文档，中英文各一份。
-- `test/{smoke,client-smoke,render}.mjs` — `npm test`。
+- `test/{admission,smoke,client-smoke,render}.mjs` — `npm test`。
 
 Host 一半为 `Config` schema 引入 `@deepseek-ai/schemastery`，`volatile()` 至少需要 3.19.0，
 DSH 桌面 profile 自带的就是这个版本。安装进 profile 的副本会从该 profile 自己的
 `node_modules` 解析到它；从别处软链进来的 checkout 也需要在那里放一份，例如
 `mkdir -p node_modules/@deepseek-ai && ln -s ~/.dsh/profiles/desktop/node_modules/@deepseek-ai/schemastery node_modules/@deepseek-ai/`。
 `~/.dsh/profiles/node_modules` 下那份是 3.18.1，没有 `volatile()`。
+
+`engines.dsh` 写的是 `>=0.2.0`：这是 `connection.requestRejection` 开始存在的版本。宿主低于
+它时插件仍能装载，路由只受自己的同源围栏保护。

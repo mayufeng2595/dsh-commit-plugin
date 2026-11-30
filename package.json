@@ -1,6 +1,6 @@
 {
   "name": "dsh-commit-plugin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Sidebar changes panel with per-file diff and selective git commit for DeepSeek Harness.",
   "license": "MIT",
@@ -16,7 +16,8 @@
     "access": "public"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=18",
+    "dsh": ">=0.2.0"
   },
   "icon": "./icon.svg",
   "dependencies": {
@@ -64,6 +65,6 @@
     }
   },
   "scripts": {
-    "test": "node test/smoke.mjs && node test/client-smoke.mjs && node test/render.mjs"
+    "test": "node test/admission.mjs && node test/smoke.mjs && node test/client-smoke.mjs && node test/render.mjs"
   }
 }

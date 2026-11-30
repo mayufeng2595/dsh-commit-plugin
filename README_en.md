@@ -168,9 +168,16 @@ selected paths.
 - The HTTP surface is `POST /dsh-git-commit/api/<status|preview|diff|commit|
   discover|init|read|write|rollback|config|branches|fetch|pull|push|checkout|
   branch|merge|rebase|compare|tracking|stash|remotes|remote>` on DSH's own web
-  server. Requests are same-origin (or loopback) only and JSON-only. Every
-  branch and sync route answers with a fresh `status`, so the panel needs no
-  extra round trip after it runs.
+  server, and it is JSON-only. Every request passes DSH's admission check
+  first: the route registers with `auth: 'required'`, so a host that
+  authorizes at the router authenticates it before dispatch, and the plugin
+  additionally calls `ctx.connection`'s `requestRejection` (`admit` from 0.2.3
+  on) and answers with the host's own status when the host refuses. On top of
+  that the plugin keeps its own same-origin fence (loopback or a
+  browser-stamped same-origin request only), so a host check that is missing,
+  throws, or answers outside its documented shape is a refusal rather than a
+  pass. Every branch and sync route answers with a fresh `status`, so the panel
+  needs no extra round trip after it runs.
 - The `remote` route probes every new or retargeted URL with
   `git ls-remote --heads` and answers `needsAuth` when git reports a blocked
   prompt, naming the row that needs it. A stored credential is written with
@@ -233,10 +240,14 @@ other index, `realguan/dsh-plugin-market`, wants a pull request adding an entry.
 - `cordis.patch.yml` — bundle row.
 - `locale/{en,zh}.json` — Plugin Manager title and description.
 - `README.md` / `README_en.md` — this documentation, in Chinese and English.
-- `test/{smoke,client-smoke,render}.mjs` — `npm test`.
+- `test/{admission,smoke,client-smoke,render}.mjs` — `npm test`.
 
 The Host half imports `@deepseek-ai/schemastery` for the `Config` schema, and the
 `volatile()` marker needs at least 3.19.0, which the DSH desktop profile ships. An
 installed copy resolves it from that profile's own `node_modules`; a checkout
 linked in from elsewhere needs one there too, e.g. `mkdir -p node_modules/@deepseek-ai && ln -s ~/.dsh/profiles/desktop/node_modules/@deepseek-ai/schemastery node_modules/@deepseek-ai/`.
 The copy under `~/.dsh/profiles/node_modules` is 3.18.1 and has no `volatile()`.
+
+`engines.dsh` is `>=0.2.0`, the version where `connection.requestRejection`
+first existed. Below that the plugin still loads, and its routes rest on its
+own same-origin fence alone.

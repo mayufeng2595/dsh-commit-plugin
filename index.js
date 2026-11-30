@@ -13,6 +13,12 @@
  * `tracking`, `stash`, `remotes`, `remote`) are writes or read the branch
  * table, and each names its own target explicitly.
  *
+ * Every request passes the host's admission check before it is dispatched: the
+ * route declares `auth: 'required'` for hosts that authorize at registration,
+ * and `ctx.connection` is asked directly for hosts that do not. This plugin's
+ * own same-origin fence runs on top of that, and is the only gate on a host
+ * that offers neither.
+ *
  * The same commit routine backs the optional `git_commit` agent tool. Its
  * permission mode is deployment configuration: `forbid` registers no tool,
  * `confirm` routes every call through DSH's approval prompt, and `allow` runs
@@ -88,6 +94,9 @@ export function apply(ctx, config) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: ROUTE_PREFIX,
+    // Hosts from 0.2.3 on authorize at dispatch and default this to 'required';
+    // stating it keeps the intent readable, and older routers ignore the field.
+    auth: 'required',
     handler: (req, res) => { void handleRequest(req, res, settings, touchedBySession, ctx) },
   }), 'dsh-git-commit: git routes')
 
@@ -182,8 +191,10 @@ function isVolatileRef(value) {
  * @returns {Promise<void>} settles after the response is written.
  */
 async function handleRequest(req, res, settings, touchedBySession, ctx) {
-  if (!isTrusted(req)) {
-    sendJson(res, 403, fail('forbidden', 'forbidden'))
+  const rejection = admissionRejection(ctx, req)
+  if (rejection !== undefined) {
+    const reason = rejection === 401 ? 'unauthorized' : 'forbidden'
+    sendJson(res, rejection, fail(reason, reason))
     return
   }
   if (req.method !== 'POST') {
@@ -263,6 +274,59 @@ async function handleRequest(req, res, settings, touchedBySession, ctx) {
     ctx.logger?.warn(`dsh-git-commit: ${method} crashed: ${messageOf(error)}`)
     sendJson(res, 500, fail('internal', messageOf(error)))
   }
+}
+
+/**
+ * Gate for one incoming request: the host's verdict first, this plugin's own
+ * origin fence on top of it.
+ *
+ * @param {import('@deepseek-ai/cordis').Context} ctx - host plugin context.
+ * @param {import('node:http').IncomingMessage} req - request.
+ * @returns {number | undefined} the status to refuse with, or undefined to serve.
+ */
+function admissionRejection(ctx, req) {
+  const host = hostRejection(ctx, req)
+  if (host === 401 || host === 403) return host
+  // Whatever the host said, a request this plugin cannot place is not served.
+  if (!isTrusted(req)) return 403
+  return undefined
+}
+
+/**
+ * Ask `ctx.connection` whether it admits this request.
+ *
+ * `requestRejection` is the 0.2.0-0.2.2 predicate and answers with a status or
+ * nothing. Hosts from 0.2.3 on dropped it in favour of authorizing at the
+ * router, leaving `admit` as the direct form of the same check: it answers with
+ * the admitted Peer or a refusal. A connection service offering neither, and a
+ * host that offers no connection service at all, both answer `undefined` here so
+ * the caller falls back to this plugin's own fence rather than to an open door.
+ *
+ * @param {import('@deepseek-ai/cordis').Context} ctx - host plugin context.
+ * @param {import('node:http').IncomingMessage} req - request.
+ * @returns {number | undefined} a refusal status, or undefined when not refused.
+ */
+function hostRejection(ctx, req) {
+  const connection = typeof ctx.get === 'function' ? ctx.get('connection') : undefined
+  if (connection === undefined || connection === null) return undefined
+  try {
+    if (typeof connection.requestRejection === 'function') {
+      const rejection = connection.requestRejection(req)
+      if (rejection === undefined) return undefined
+      return rejection === 401 ? 401 : 403
+    }
+    if (typeof connection.admit === 'function') {
+      const admission = connection.admit(req)
+      if (admission !== null && typeof admission === 'object' && 'peer' in admission) return undefined
+      const rejection = admission !== null && typeof admission === 'object' ? admission.rejection : undefined
+      return rejection === 401 ? 401 : 403
+    }
+  } catch (error) {
+    ctx.logger?.warn(`dsh-git-commit: host admission check failed closed: ${messageOf(error)}`)
+    return 403
+  }
+  ctx.logger?.warn('dsh-git-commit: host connection service offers no admission check')
+  return undefined
 }
 
 /**
