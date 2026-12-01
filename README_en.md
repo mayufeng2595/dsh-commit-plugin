@@ -74,6 +74,9 @@ first time there is none).
     the current branch and creates its upstream when it has none, **签出**
     switches branches, and a checkout with uncommitted work carries that work
     across with a stash and restores it.
+    While a remote call is in flight a progress strip sits under the diff, and
+    its cancel button stops it: the Host kills the git process, the panel is
+    usable again at once, and the notice reads "cancelled" rather than failed.
 11. **与 {ref} 比较**, reached from a branch row's submenu, opens a dialog with
     the commits each side holds on its own and the file differences between the
     two branches.
@@ -167,7 +170,7 @@ selected paths.
   truncated preview (over 6000 rows) stays read-only.
 - The HTTP surface is `POST /dsh-git-commit/api/<status|preview|diff|commit|
   discover|init|read|write|rollback|config|branches|fetch|pull|push|checkout|
-  branch|merge|rebase|compare|tracking|stash|remotes|remote>` on DSH's own web
+  branch|merge|rebase|compare|tracking|stash|remotes|remote|cancel>` on DSH's own web
   server, and it is JSON-only. Every request passes DSH's admission check
   first: the route registers with `auth: 'required'`, so a host that
   authorizes at the router authenticates it before dispatch, and the plugin
@@ -232,6 +235,10 @@ npm and only takes packages whose `repository.url` points back at their GitHub
 project, so keeping the `repository` field gets the plugin listed there; the
 other index, `realguan/dsh-plugin-market`, wants a pull request adding an entry.
 
+After a change, add a line under `## [未发布]` in `CHANGELOG.md`; at release time
+rename that heading to `## [x.y.z] - YYYY-MM-DD` and match `version` in
+`package.json` to it.
+
 ## Files
 
 - `index.js` — Host half: git surface, same-origin API, `git_commit` tool, the
@@ -240,6 +247,7 @@ other index, `realguan/dsh-plugin-market`, wants a pull request adding an entry.
 - `cordis.patch.yml` — bundle row.
 - `locale/{en,zh}.json` — Plugin Manager title and description.
 - `README.md` / `README_en.md` — this documentation, in Chinese and English.
+- `CHANGELOG.md` — release history, Keep a Changelog format.
 - `test/{admission,smoke,client-smoke,render}.mjs` — `npm test`.
 
 The Host half imports `@deepseek-ai/schemastery` for the `Config` schema, and the

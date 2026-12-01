@@ -49,6 +49,8 @@
 10. 分支胶囊打开分支弹层。里面每一项都直接跑 git，结果输出在提示条上：**更新项目**按弹层里
     选定的方式拉取，**抓取**对所有远程 fetch，**推送**推送当前分支并在没有上游时创建上游，
     **签出**切换分支；带着未提交改动签出时，会先用 stash 把改动带过去再恢复。
+    远程调用在跑的时候，diff 区下方有一条进度横条标出正在做哪一步，右侧的取消按钮可以随时
+    中止：宿主杀掉那个 git 进程，面板立刻恢复可用，提示条写「已取消」而不是失败。
 11. **与 {ref} 比较**从分支行的二级菜单进入。打开的对话框列出两边各自独有的提交，以及两个
     分支之间的文件差异。
 12. **管理远程**打开 IDE 那张远程表格：每个远程的名称和 URL、一行新增、一个删除按钮。
@@ -123,7 +125,7 @@ Agent 工具提交的是会话当前的工作目录：不传 `paths` 就是所�
 - HTTP 接口是 DSH 自带 web 服务上的
   `POST /dsh-git-commit/api/<status|preview|diff|commit|discover|init|read|write|rollback|
   config|branches|fetch|pull|push|checkout|branch|merge|rebase|compare|tracking|stash|
-  remotes|remote>`，只接受 JSON。每个请求都会先过 DSH 的准入校验：路由按
+  remotes|remote|cancel>`，只接受 JSON。每个请求都会先过 DSH 的准入校验：路由按
   `auth: 'required'` 注册，由宿主的 web 服务在派发前完成鉴权；同时插件也会调用
   `ctx.connection` 的 `requestRejection`（0.2.3 起为 `admit`）再确认一次，宿主判定拒绝时
   直接按原状态码返回。在此之上插件仍保留自己的同源围栏（只接受同源或回环请求），
@@ -167,6 +169,9 @@ Agent 工具提交的是会话当前的工作目录：不传 `paths` 就是所�
 能对上 GitHub 仓库的包，所以保留 package.json 里的 `repository` 字段就会被自动收录；
 另一个索引 `realguan/dsh-plugin-market` 需要去它的仓库提 PR 加条目。
 
+改完功能要在 `CHANGELOG.md` 的 `## [未发布]` 里补一条，发版时把那段改成
+`## [x.y.z] - YYYY-MM-DD`，`package.json` 的 `version` 与它对齐。
+
 ## 文件
 
 - `index.js` — Host 一半：git 能力、同源接口、`git_commit` 工具，以及 `placement` 字段带
@@ -175,6 +180,7 @@ Agent 工具提交的是会话当前的工作目录：不传 `paths` 就是所�
 - `cordis.patch.yml` — 插件包配置行。
 - `locale/{en,zh}.json` — 插件管理页的标题和说明。
 - `README.md` / `README_en.md` — 本文档，中英文各一份。
+- `CHANGELOG.md` — 更新日志，按 Keep a Changelog 格式。
 - `test/{admission,smoke,client-smoke,render}.mjs` — `npm test`。
 
 Host 一半为 `Config` schema 引入 `@deepseek-ai/schemastery`，`volatile()` 至少需要 3.19.0，
