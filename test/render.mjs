@@ -54,6 +54,7 @@ function loadHelpers() {
   const names = [
     'statusLabel', 'statusCode', 'splitFiles', 'buildTree', 'pathParts', 'emptyState', 'PanelIcon', 'Chevron',
     'renderPreview', 'renderLines', 'hasWorkingTreeContent', 'renderBody', 'GitCommitSettingsCard',
+    'diffText', 'changeBlocks', 'renderBridge',
     'BranchIcon', 'PullIcon', 'PushIcon', 'RemoteIcon', 'TagIcon', 'PlusIcon', 'MinusIcon',
     'matchesQuery', 'filterBranches', 'syncActions', 'branchActions', 'findBranch', 'submenuPlacement',
     'renderBranchSubmenu',
@@ -118,7 +119,7 @@ const trackedPreview = {
   rows: [
     { type: 'hunk', text: '@@ -1,1 +1,2 @@' },
     { type: 'ctx', oldNo: 1, newNo: 1, oldText: 'one', newText: 'one' },
-    { type: 'mod', oldNo: 2, newNo: 2, oldText: 'two', newText: 'TWO' },
+    { type: 'mod', oldNo: 2, newNo: 2, oldText: 'const two = 1', newText: 'const TWO = 1', oldRanges: [[6, 9]], newRanges: [[6, 9]] },
     { type: 'add', newNo: 3, newText: 'three' },
   ],
 }
@@ -283,6 +284,35 @@ const rightLines = elements(scrollers[1], 'div')
   .filter(node => String(node.props.className).startsWith('dshgc-editline'))
 assert.equal(rightLines.length, leftLines.length, 'both versions render the same row count')
 assert.ok(rightLines.some(line => line.props.className.includes('dshgc-editline-add')), 'the new side paints the added line')
+
+// A modified line marks the words that moved, on both sides of the same row.
+const wordMarks = elements(tree, 'span').filter(node => String(node.props.className).startsWith('dshgc-word'))
+assert.deepEqual(wordMarks.map(node => node.props.className), [
+  'dshgc-word dshgc-word-del',
+  'dshgc-word dshgc-word-add',
+], 'each side marks its own half of the edit')
+assert.deepEqual(wordMarks.map(node => node.children.join('')), ['two', 'TWO'], 'the marks hold the changed words')
+assert.equal(ui.diffText('plain', undefined, 'add'), 'plain', 'no ranges leaves the line alone')
+assert.equal(ui.diffText(undefined, [[0, 1]], 'del'), '', 'a side with no line renders nothing')
+
+// The connector between the panes draws one shape per changed block, placed by
+// row so it lands on the same band the two versions show.
+const bridge = elements(splitters[0], 'div').filter(node => node.props.className === 'dshgc-bridge')
+assert.equal(bridge.length, 1, 'the divider carries the connector column')
+assert.deepEqual(
+  elements(bridge[0], 'div').filter(node => node.props.className === 'dshgc-bridge-mark').map(node => node.props.style),
+  [{ top: '36px', height: '36px' }],
+  'one shape covers the modified row and the added row after it',
+)
+assert.deepEqual(ui.changeBlocks(trackedPreview.rows), [{ start: 2, end: 3 }], 'hunk and context rows are not changes')
+assert.equal(ui.renderBridge([]), null, 'a file with no changes draws no connector')
+
+// Both panes hold exactly one row per diff row, empty slots included: that is
+// what keeps the two versions level, so a placeholder cannot collapse to 0px.
+const lineRule = source.match(/^\.dshgc-line\{([^}]*)\}$/m)
+assert.ok(lineRule !== null && /min-height:18px/.test(lineRule[1]), 'a diff row is 18px tall even as a placeholder')
+const splitterRule = source.match(/^\.dshgc-splitter\{([^}]*)\}$/m)
+assert.ok(splitterRule !== null && /position:relative/.test(splitterRule[1]), 'the connector can be placed inside the divider')
 
 // ---- 5. an untracked preview is one full-width pane, all added ----
 const fullTree = ui.renderBody({ ...baseView, selectedPath: 'docs/readme.md', preview: untrackedFilePreview, selected: new Set() })

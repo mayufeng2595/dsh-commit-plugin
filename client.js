@@ -1277,6 +1277,10 @@ window.__ModuleLoader__.load({
 
       /** Typing renumbers the gutter at once and schedules the debounced write. */
       const onEditInput = useCallback(() => {
+        // Word marks describe the text as it was diffed, so the line being
+        // typed on loses them rather than going on showing a stale range.
+        const block = editedBlock()
+        if (block !== null) block.querySelectorAll('.dshgc-word').forEach(node => node.removeAttribute('class'))
         syncGutter()
         window.clearTimeout(editTimerRef.current)
         editTimerRef.current = window.setTimeout(() => { void flushSave() }, 800)
@@ -1403,6 +1407,10 @@ window.__ModuleLoader__.load({
        * @param {React.UIEvent} event - scroll event.
        */
       const syncPaneScroll = useCallback((side, event) => {
+        // The connector column lives outside the scroll containers, so it
+        // follows the panes through a variable the drag and the rails share.
+        const box = diffBoxRef.current
+        if (box !== null) box.style.setProperty('--dshgc-scroll-y', `${event.currentTarget.scrollTop}px`)
         if (syncingScrollRef.current) return
         const source = event.currentTarget
         const other = side === 'left' ? rightPaneRef.current : leftPaneRef.current
@@ -1410,7 +1418,7 @@ window.__ModuleLoader__.load({
         syncingScrollRef.current = true
         other.scrollTop = source.scrollTop
         window.requestAnimationFrame(() => { syncingScrollRef.current = false })
-      }, [])
+      }, [diffBoxRef])
 
       // A file opens on its first change: both versions are scrolled by the
       // same amount, so the columns start on the same line.
@@ -2704,7 +2712,7 @@ window.__ModuleLoader__.load({
               key: index,
               className: `dshgc-editline dshgc-editline-${row.type === 'ctx' ? 'ctx' : 'add'}`,
               'data-row': index,
-            }, row.newText ?? '')
+            }, diffText(row.newText, row.newRanges, 'add'))
           }
           if (row.type === 'del') {
             return h('div', { key: index, className: 'dshgc-editline dshgc-editline-void', contentEditable: false, 'data-row': index }, '')
@@ -2818,7 +2826,7 @@ window.__ModuleLoader__.load({
             'aria-orientation': 'vertical',
             title: t('preview.resize'),
             onMouseDown: startSplitDrag,
-          }),
+          }, renderBridge(changeBlocks(rows))),
           h('div', {
             className: 'dshgc-pane',
             style: { flexBasis: 'calc(100% - var(--dshgc-left-share,50%))' },
@@ -2893,9 +2901,84 @@ window.__ModuleLoader__.load({
           'data-newline': isOld ? undefined : number,
         },
           h('span', { className: 'dshgc-line-no' }, String(number)),
-          h('span', { className: 'dshgc-line-code' }, text ?? ''),
+          h('span', { className: 'dshgc-line-code' }, diffText(text, isOld ? row.oldRanges : row.newRanges, isOld ? 'del' : 'add')),
         )
       })
+    }
+
+    /**
+     * One line's text with the changed words set apart.
+     *
+     * A tinted row only says "this line moved"; the ranges say which words in
+     * it did, so a reviewer can see the edit instead of comparing by eye.
+     * @param {string | undefined} text - the line.
+     * @param {Array<Array<number>> | undefined} ranges - changed character ranges.
+     * @param {'add' | 'del'} tone - which side is drawn.
+     * @returns {*} the plain text, or text split around each changed run.
+     */
+    function diffText(text, ranges, tone) {
+      if (typeof text !== 'string' || !Array.isArray(ranges) || ranges.length === 0) return text ?? ''
+      const parts = []
+      let cursor = 0
+      ranges.forEach((range, index) => {
+        const from = range[0]
+        const to = range[1]
+        if (!(to > cursor)) return
+        if (from > cursor) parts.push(text.slice(cursor, from))
+        parts.push(h('span', { key: `w${index}`, className: `dshgc-word dshgc-word-${tone}` }, text.slice(from, to)))
+        cursor = to
+      })
+      if (cursor < text.length) parts.push(text.slice(cursor))
+      return parts
+    }
+
+    /**
+     * Runs of rows where the two versions differ, so the connector marks the
+     * same blocks the rails and the jump targets do.
+     * @param {Array<object>} rows - aligned diff rows.
+     * @returns {Array<{ start: number, end: number }>} inclusive row runs.
+     */
+    function changeBlocks(rows) {
+      const blocks = []
+      rows.forEach((row, index) => {
+        if (row.type === 'ctx' || row.type === 'hunk' || row.type === 'meta') return
+        const last = blocks[blocks.length - 1]
+        if (last !== undefined && last.end === index - 1) last.end = index
+        else blocks.push({ start: index, end: index })
+      })
+      return blocks
+    }
+
+    /**
+     * The connector column between the two versions: one shape per changed
+     * block, so a scan down the middle finds the edits without reading across.
+     * @param {Array<{ start: number, end: number }>} blocks - changed row runs.
+     * @returns {React.ReactNode} the overlay, or null without changes.
+     */
+    function renderBridge(blocks) {
+      if (blocks.length === 0) return null
+      // Rows are 18px tall in both panes, the same measure the scroll sync uses.
+      return h('div', { className: 'dshgc-bridge', 'aria-hidden': 'true' },
+        blocks.map((block, index) => h('div', {
+          key: index,
+          className: 'dshgc-bridge-mark',
+          style: {
+            top: `${block.start * 18}px`,
+            height: `${(block.end - block.start + 1) * 18}px`,
+          },
+        })),
+      )
+    }
+
+    /**
+     * The editable block the caret sits in, or null when nothing is selected.
+     * @returns {Element | null} the line block.
+     */
+    function editedBlock() {
+      const node = window.getSelection()?.anchorNode ?? null
+      if (node === null) return null
+      const element = node.nodeType === 3 ? node.parentElement : node
+      return element?.closest?.('.dshgc-editline') ?? null
     }
 
     /**
@@ -3981,10 +4064,10 @@ window.__ModuleLoader__.load({
    sideways, the way an IDE shows a diff. */
 /* Two versions side by side. The box is fixed to the pane width, so each side
    scrolls on its own and the page never scrolls sideways. */
-.dshgc-diff-box{display:flex;flex:1 1 0;min-height:0;min-width:0;width:100%;overflow:hidden}
+.dshgc-diff-box{--dshgc-head-h:26px;display:flex;flex:1 1 0;min-height:0;min-width:0;width:100%;overflow:hidden}
 .dshgc-pane{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--dsw-alias-bg-base)}
 .dshgc-pane-scroll{flex:1 1 0;min-height:0;overflow:auto}
-.dshgc-marks{position:absolute;top:26px;bottom:8px;right:1px;width:9px;pointer-events:none;z-index:2}
+.dshgc-marks{position:absolute;top:var(--dshgc-head-h);bottom:8px;right:1px;width:9px;pointer-events:none;z-index:2}
 .dshgc-mark{position:absolute;right:0;width:9px;height:3px;border-radius:2px;pointer-events:auto;cursor:pointer}
 .dshgc-mark-add{background:var(--dsw-alias-brand-primary);opacity:.8}
 .dshgc-mark-del{background:var(--dsw-alias-state-error-primary);opacity:.8}
@@ -4011,7 +4094,7 @@ window.__ModuleLoader__.load({
 .dshgc-editline-void{background:var(--dsw-alias-bg-layer-1)}
 .dshgc-editline-hunk{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-tertiary)}
 .dshgc-pane-body{min-width:max-content;padding-bottom:12px;font-family:var(--dsh-font-family-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12px;line-height:18px}
-.dshgc-line{display:flex;white-space:pre;line-height:18px}
+.dshgc-line{display:flex;min-height:18px;white-space:pre;line-height:18px}
 .dshgc-line-no{flex:none;width:48px;text-align:right;padding-right:8px;color:var(--dsw-alias-label-tertiary);user-select:none}
 .dshgc-line-code{padding-right:12px;white-space:pre}
 .dshgc-line-ctx{color:var(--dsw-alias-label-primary)}
@@ -4020,8 +4103,15 @@ window.__ModuleLoader__.load({
 .dshgc-line-void{background:var(--dsw-alias-bg-layer-1)}
 .dshgc-line-hunk{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-tertiary)}
 .dshgc-line-meta{color:var(--dsw-alias-label-tertiary)}
-.dshgc-splitter{flex:none;width:6px;cursor:col-resize;background:var(--dsw-alias-border-l1);transition:background .12s ease}
+.dshgc-splitter{position:relative;flex:none;width:8px;overflow:hidden;cursor:col-resize;background:var(--dsw-alias-border-l1);transition:background .12s ease}
 .dshgc-splitter:hover{background:var(--dsw-alias-brand-primary)}
+.dshgc-bridge{position:absolute;left:0;right:0;top:var(--dshgc-head-h);height:0;transform:translateY(calc(-1 * var(--dshgc-scroll-y,0px)))}
+.dshgc-bridge-mark{position:absolute;left:0;right:0;background:var(--dsw-alias-brand-primary);opacity:.5;clip-path:polygon(0 0,100% 0,50% 50%,100% 100%,0 100%,50% 50%)}
+.dshgc-word-del{background:rgba(229,57,53,.4);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,transparent)}
+.dshgc-word-add{background:rgba(46,160,67,.45);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 45%,transparent)}
+/* Vertical padding only: it grows the painted box to the full 18px row
+   without moving the baseline, the way an IDE tints a changed word. */
+.dshgc-word{padding:2px 0}
 .dshgc-empty{display:flex;flex:1 1 auto;flex-direction:column;align-items:center;justify-content:center;gap:6px;width:100%;height:100%;min-height:180px;padding:24px;text-align:center;color:var(--dsw-alias-label-tertiary)}
 .dshgc-empty-mark{display:flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:12px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);margin-bottom:4px}
 .dshgc-empty-title{color:var(--dsw-alias-label-primary);font-weight:600}

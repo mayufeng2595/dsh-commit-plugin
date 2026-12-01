@@ -1250,8 +1250,8 @@ async function untrackedPreview(root, path) {
  * Turn unified diff text into aligned two-column rows.
  *
  * A run of removed lines followed by a run of added lines is what a modified
- * block looks like; pairing them index by index is what makes the two columns
- * line up the way an IDE shows it.
+ * block looks like; pairing the two runs is what makes the columns line up the
+ * way an IDE shows it, and `pairRuns` does that by similarity.
  * @param {string} text - `git diff` output.
  * @returns {{ rows: Array<object>, additions: number, deletions: number }} aligned rows and counts.
  */
@@ -1300,12 +1300,17 @@ function parseUnifiedRows(text) {
       index += 1
     }
     if (removed.length === 0 && added.length === 0) { index += 1; continue }
-    const pairs = Math.max(removed.length, added.length)
-    for (let cursor = 0; cursor < pairs; cursor += 1) {
-      const oldText = cursor < removed.length ? removed[cursor] : undefined
-      const newText = cursor < added.length ? added[cursor] : undefined
+    for (const pair of pairRuns(removed, added)) {
+      const oldText = pair.old === undefined ? undefined : removed[pair.old]
+      const newText = pair.new === undefined ? undefined : added[pair.new]
       if (oldText !== undefined && newText !== undefined) {
-        rows.push({ type: 'mod', oldNo, newNo, oldText, newText })
+        const row = { type: 'mod', oldNo, newNo, oldText, newText }
+        const words = wordRanges(oldText, newText)
+        if (words !== null) {
+          row.oldRanges = words.oldRanges
+          row.newRanges = words.newRanges
+        }
+        rows.push(row)
         oldNo += 1
         newNo += 1
         additions += 1
@@ -1322,6 +1327,238 @@ function parseUnifiedRows(text) {
     }
   }
   return { rows, additions, deletions }
+}
+
+/** The units a word-level diff compares: words, whitespace runs, single marks. */
+const WORD_TOKEN = /[A-Za-z0-9_$]+|\s+|[^\sA-Za-z0-9_$]/g
+
+/** The same units without whitespace, which is what makes two lines look alike. */
+const CODE_TOKEN = /[A-Za-z0-9_$]+|[^\sA-Za-z0-9_$]/g
+
+/** How much of a line has to survive for the two sides to count as edited. */
+const PAIR_FLOOR = 0.5
+
+/** Past this many line pairs the alignment is not worth the arithmetic. */
+const PAIR_LIMIT = 4096
+
+/** Beyond this many token pairs the table is not worth building for one line. */
+const WORD_DIFF_LIMIT = 65_536
+
+/** Unchanged text this short between two ranges does not break the mark. */
+const WORD_MERGE_GAP = 4
+
+/**
+ * Decide which removed line became which added line.
+ *
+ * git hands over the two runs of a change block with no pairing information,
+ * and matching them by position is what makes a modified line look like it
+ * turned into an unrelated one. This maximises the shared content while keeping
+ * both runs in order, and leaves a line unpaired when nothing about it survived.
+ * @param {Array<string>} removed - the old lines of the block, in order.
+ * @param {Array<string>} added - the new lines of the block, in order.
+ * @returns {Array<{ old?: number, new?: number }>} index pairs, single-sided when unpaired.
+ */
+function pairRuns(removed, added) {
+  // A block this wide is a rewrite, not an edit: keep the cheap ordering.
+  if (removed.length * added.length > PAIR_LIMIT) {
+    const cheap = []
+    for (let cursor = 0; cursor < Math.max(removed.length, added.length); cursor += 1) {
+      cheap.push({ old: cursor < removed.length ? cursor : undefined, new: cursor < added.length ? cursor : undefined })
+    }
+    return cheap
+  }
+  const width = added.length + 1
+  const score = new Float64Array((removed.length + 1) * width)
+  for (let i = removed.length - 1; i >= 0; i -= 1) {
+    for (let j = added.length - 1; j >= 0; j -= 1) {
+      const match = similarity(removed[i], added[j])
+      const paired = match >= PAIR_FLOOR ? score[(i + 1) * width + j + 1] + match : 0
+      score[i * width + j] = Math.max(score[(i + 1) * width + j], score[i * width + j + 1], paired)
+    }
+  }
+  const pairs = []
+  let i = 0
+  let j = 0
+  while (i < removed.length && j < added.length) {
+    const match = similarity(removed[i], added[j])
+    if (match >= PAIR_FLOOR && score[i * width + j] >= score[(i + 1) * width + j + 1] + match - 1e-9) {
+      pairs.push({ old: i, new: j })
+      i += 1
+      j += 1
+      continue
+    }
+    // Take the side the table says is worth more; a tie drops the old line.
+    if (score[(i + 1) * width + j] >= score[i * width + j + 1]) pairs.push({ old: i++ })
+    else pairs.push({ new: j++ })
+  }
+  while (i < removed.length) pairs.push({ old: i++ })
+  while (j < added.length) pairs.push({ new: j++ })
+  return pairs
+}
+
+/**
+ * How much of one line is present in the other, from 0 to 1.
+ *
+ * Case is folded away because `two` becoming `TWO` is an edit of that line,
+ * not a deletion next to an insertion.
+ * @param {string} a - the old line.
+ * @param {string} b - the new line.
+ * @returns {number} the share of the longer line that both carry.
+ */
+function similarity(a, b) {
+  if (a === b) return 1
+  const left = new Set((a.match(CODE_TOKEN) ?? []).map(token => token.toLowerCase()))
+  const right = new Set((b.match(CODE_TOKEN) ?? []).map(token => token.toLowerCase()))
+  if (left.size === 0 || right.size === 0) return 0
+  let shared = 0
+  for (const token of right) {
+    if (left.has(token)) shared += 1
+  }
+  return shared / Math.max(left.size, right.size)
+}
+
+/**
+ * Find the parts inside a modified line that actually differ.
+ *
+ * Colouring the whole line says "this line changed" but not what moved, so
+ * each side gets the character ranges a word-level diff calls new. The shared
+ * prefix and suffix are trimmed first: most edited lines differ in the middle,
+ * and that alone settles the common "one identifier changed here" case without
+ * any search at all.
+ * @param {string} oldText - the line as it was.
+ * @param {string} newText - the line as it is.
+ * @returns {{ oldRanges: Array<Array<number>>, newRanges: Array<Array<number>> } | null}
+ *   ranges per side, or null when the two lines are the same.
+ */
+function wordRanges(oldText, newText) {
+  if (oldText === newText) return null
+  const oldTokens = oldText.match(WORD_TOKEN) ?? []
+  const newTokens = newText.match(WORD_TOKEN) ?? []
+  let head = 0
+  while (head < oldTokens.length && head < newTokens.length && oldTokens[head] === newTokens[head]) head += 1
+  let oldEnd = oldTokens.length
+  let newEnd = newTokens.length
+  while (oldEnd > head && newEnd > head && oldTokens[oldEnd - 1] === newTokens[newEnd - 1]) {
+    oldEnd -= 1
+    newEnd -= 1
+  }
+  const oldMid = oldTokens.slice(head, oldEnd)
+  const newMid = newTokens.slice(head, newEnd)
+  // One side is empty inside the trimmed middle: the change is a pure insert
+  // or delete, and a single range each side describes it exactly.
+  if (oldMid.length === 0 || newMid.length === 0) {
+    return {
+      oldRanges: mergeSpans(dropEmpty([charSpan(oldTokens, head, oldEnd)])),
+      newRanges: mergeSpans(dropEmpty([charSpan(newTokens, head, newEnd)])),
+    }
+  }
+  // Too wide to search: call it a rewrite of the line. An LCS that finds
+  // nothing to keep lands on the same answer by itself.
+  if (oldMid.length * newMid.length > WORD_DIFF_LIMIT) {
+    return { oldRanges: [charSpan(oldTokens, 0, oldTokens.length)], newRanges: [charSpan(newTokens, 0, newTokens.length)] }
+  }
+  const { oldKeep, newKeep } = lcsFlags(oldMid, newMid)
+  return {
+    oldRanges: mergeSpans(dropEmpty(changedSpans(oldTokens, head, oldKeep))),
+    newRanges: mergeSpans(dropEmpty(changedSpans(newTokens, head, newKeep))),
+  }
+}
+
+/**
+ * Drop the ranges that cover nothing, which is how a pure insertion reads on
+ * the side that lost no characters.
+ * @param {Array<Array<number>>} spans - `[start, end)` pairs.
+ * @returns {Array<Array<number>>} the non-empty ones.
+ */
+function dropEmpty(spans) {
+  return spans.filter(span => span[1] > span[0])
+}
+
+/**
+ * Join ranges that sit within a few characters of each other.
+ *
+ * A rewritten expression leaves a scatter of one-character matches behind, and
+ * a short stretch of unchanged text is not a reason to break the mark up.
+ * @param {Array<Array<number>>} spans - `[start, end)` pairs, in order.
+ * @returns {Array<Array<number>>} the joined ranges.
+ */
+function mergeSpans(spans) {
+  const merged = []
+  for (const span of spans) {
+    const last = merged[merged.length - 1]
+    if (last !== undefined && span[0] - last[1] <= WORD_MERGE_GAP) last[1] = span[1]
+    else merged.push([span[0], span[1]])
+  }
+  return merged
+}
+
+/**
+ * Longest-common-subsequence table over two token runs, walked back into the
+ * per-side flags of which tokens survived on both.
+ * @param {Array<string>} a - the older run.
+ * @param {Array<string>} b - the newer run.
+ * @returns {{ oldKeep: Array<boolean>, newKeep: Array<boolean> }} which tokens match.
+ */
+function lcsFlags(a, b) {
+  const width = b.length + 1
+  const table = new Uint32Array((a.length + 1) * width)
+  for (let i = a.length - 1; i >= 0; i -= 1) {
+    for (let j = b.length - 1; j >= 0; j -= 1) {
+      table[i * width + j] = a[i] === b[j]
+        ? table[(i + 1) * width + j + 1] + 1
+        : Math.max(table[(i + 1) * width + j], table[i * width + j + 1])
+    }
+  }
+  const oldKeep = new Array(a.length).fill(false)
+  const newKeep = new Array(b.length).fill(false)
+  let i = 0
+  let j = 0
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      oldKeep[i] = true
+      newKeep[j] = true
+      i += 1
+      j += 1
+    } else if (table[(i + 1) * width + j] >= table[i * width + j + 1]) i += 1
+    else j += 1
+  }
+  return { oldKeep, newKeep }
+}
+
+/**
+ * Character spans of every maximal run a keep array marks as changed.
+ * @param {Array<string>} tokens - the line's tokens.
+ * @param {number} offset - where the keep array starts inside those tokens.
+ * @param {Array<boolean>} keep - which tokens survived.
+ * @returns {Array<Array<number>>} `[start, end)` pairs in characters.
+ */
+function changedSpans(tokens, offset, keep) {
+  const spans = []
+  let from = -1
+  for (let index = 0; index <= keep.length; index += 1) {
+    const changed = index < keep.length && !keep[index]
+    if (changed && from < 0) from = index
+    if (!changed && from >= 0) {
+      spans.push(charSpan(tokens, offset + from, offset + index))
+      from = -1
+    }
+  }
+  return spans
+}
+
+/**
+ * Character range covered by a run of tokens.
+ * @param {Array<string>} tokens - the line's tokens.
+ * @param {number} from - first token, inclusive.
+ * @param {number} to - last token, exclusive.
+ * @returns {[number, number]} the span in characters.
+ */
+function charSpan(tokens, from, to) {
+  let start = 0
+  for (let index = 0; index < from; index += 1) start += tokens[index].length
+  let end = start
+  for (let index = from; index < to; index += 1) end += tokens[index].length
+  return [start, end]
 }
 
 async function diffOf(cwd, path, origPath, settings) {

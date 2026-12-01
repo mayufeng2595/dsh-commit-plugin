@@ -49,8 +49,11 @@ first time there is none).
 3. The tab reads the bound Session's working directory automatically; use the
    **项目** selector only to point this tab at a different workspace directory.
 4. Click a file row to expand its diff against `HEAD`; untracked files show an
-   all-added diff. Drag the divider between the list and the diff to give either
-   side more room; the two versions share a divider of their own.
+   all-added diff. The two panes are aligned row by row, a changed row marks the
+   words that moved on top of the line tint, and the divider the two versions
+   share draws a connector over every changed block, so scanning down the
+   middle finds the edits. Drag the divider between the list and the diff to
+   give either side more room.
 5. The 当前版本 pane is editable in place: click into it and type. There is no
    edit mode to enter or leave — the diff colours, line numbers, and the
    alignment with the old version stay put, and the text is written back to
@@ -163,6 +166,11 @@ selected paths.
   working-tree state.
 - An unresolved merge conflict is refused with `unresolved-conflict` instead of
   staging the conflict markers.
+- Changed runs are paired by similarity rather than by position: a deleted line
+  and an added line become one modification only when they are close enough,
+  and a paired row then gets a word-level diff over it. Both panes are 18px per
+  row, so a scroll offset converts straight into a row number and the connector
+  in the divider lines up with the rows it marks.
 - The working-tree pane is one `contenteditable` body: a block per file line,
   with deleted-line and hunk rows kept as non-editable placeholders so the two
   columns stay aligned. Typing autosaves to the working tree ~800 ms after the

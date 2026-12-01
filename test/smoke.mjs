@@ -12,11 +12,11 @@ const git = args => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
 git(['init', '-q'])
 git(['config', 'user.email', 'test@example.com'])
 git(['config', 'user.name', 'Test'])
-await writeFile(join(dir, 'a.txt'), 'one\ntwo\n')
+await writeFile(join(dir, 'a.txt'), 'one\ntwo\nconst value = 1\n')
 await writeFile(join(dir, 'b.txt'), 'bee\n')
 git(['add', '-A'])
 git(['commit', '-qm', 'init'])
-await writeFile(join(dir, 'a.txt'), 'one\nTWO\nthree\n')
+await writeFile(join(dir, 'a.txt'), 'one\nTWO\nthree\nconst value = 2\n')
 await writeFile(join(dir, 'c.txt'), 'new\nfile\n')
 await writeFile(join(dir, 'b.txt'), 'bee\nmore\n')
 git(['add', 'b.txt'])
@@ -83,6 +83,19 @@ assert.equal(modified[0].oldText, 'two')
 assert.equal(modified[0].newText, 'TWO')
 assert.ok(modified[0].oldNo > 0 && modified[0].newNo > 0)
 assert.ok(trackedPreview.rows.some(row => row.type === 'add' && row.newText === 'three'))
+// git hands one delete run and one add run per change block. Pairing them by
+// position would read `const value = 1` as having become `three`, so the runs
+// pair by what they share instead.
+assert.equal(modified.some(row => row.newText === 'three'), false, 'an inserted line is not an edit of another')
+const renumbered = modified.find(row => row.oldText === 'const value = 1')
+assert.deepEqual(renumbered.newText, 'const value = 2', 'the edited line found its own counterpart')
+// A modified line also carries the character ranges that differ, which is how
+// the panel marks the words rather than painting the whole row.
+assert.deepEqual(renumbered.oldRanges, [[14, 15]], 'only the number differs on the old side')
+assert.deepEqual(renumbered.newRanges, [[14, 15]], 'and on the new side')
+assert.equal(renumbered.newText.slice(...renumbered.newRanges[0]), '2', 'the range holds that number')
+assert.deepEqual(modified[0].oldRanges, [[0, 3]], 'a line with nothing in common marks the line')
+assert.equal(trackedPreview.rows.find(row => row.type === 'ctx').oldRanges, undefined, 'unchanged lines carry no marks')
 // The whole file comes back, not three lines around each change: a line far
 // away from the edit is still present as context.
 const fullContext = trackedPreview.rows.filter(row => row.type === 'ctx')
