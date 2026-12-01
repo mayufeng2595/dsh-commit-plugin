@@ -59,6 +59,8 @@ function loadHelpers() {
     'renderBranchSubmenu',
     'renderBranchPopup', 'diffRemotes',
     'renderBranchDialog',
+    'renderOpProgress',
+    'CloseIcon',
     'KeyIcon', 'authBlocked', 'errorText',
   ]
   const body = names.map(extractFunction).join('\n\n')
@@ -736,6 +738,29 @@ promptInput.props.onKeyDown({ key: 'Enter', preventDefault: () => {}, stopPropag
 assert.deepEqual(promptCalls.slice(1), [['stopped'], ['submit']], 'Enter submits once, and never reaches the panel handler')
 
 assert.equal(ui.renderBranchDialog({ t, dialog: null, busy: false, onField: () => {}, onRow: () => {}, onSubmit: () => {}, onCancel: () => {} }), null)
+
+// A remote call that sits on git's timeout has to read as work, not a frozen panel.
+assert.equal(ui.renderOpProgress({ busy: false, label: 'verb.fetch', cancelable: true, onCancel: () => {}, t }), null, 'an idle panel shows no bar')
+const progress = ui.renderOpProgress({ busy: true, label: 'verb.fetch', cancelable: false, onCancel: () => {}, t })
+assert.equal(progress.props.className, 'dshgc-progress')
+assert.equal(progress.props.role, 'progressbar', 'assistive tech hears a progress bar')
+assert.equal(progress.props['aria-label'], 'op.running')
+assert.deepEqual(elements(progress, 'span').map(node => node.props.className),
+  ['dshgc-progress-label', 'dshgc-progress-track', 'dshgc-progress-bar'])
+assert.deepEqual(elements(progress, 'button'), [], 'a call the panel cannot interrupt offers no cancel button')
+// A sync call the panel owns gets the button, and it is the one that hangs up.
+const cancelCalls = []
+const cancellable = ui.renderOpProgress({ busy: true, label: 'verb.fetch', cancelable: true, onCancel: () => cancelCalls.push('cancel'), t })
+const cancelButton = elements(cancellable, 'button')[0]
+assert.equal(cancelButton.props['aria-label'], 'op.cancel')
+assert.equal(cancelButton.props['data-tip'], 'op.cancel', 'and the hover hint names it')
+cancelButton.props.onClick()
+assert.deepEqual(cancelCalls, ['cancel'])
+// The operation's own name belongs in the caption, not just the dictionary key.
+const captioned = ui.renderOpProgress({ busy: true, label: '抓取', cancelable: false, t: (key, values) => `${key}/${values.label}` })
+assert.equal(captioned.children[0].children[0], 'op.running/抓取')
+assert.equal(ui.renderOpProgress({ busy: true, label: '', cancelable: false, t }).children[0].children[0], 'op.runningPlain',
+  'a call that carries no label, like saving a remote, still gets a caption')
 
 // Every label the view asks for has to exist in both dictionaries, or an
 // English panel would fall back to Chinese text (or to the raw key).

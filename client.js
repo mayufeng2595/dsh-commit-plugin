@@ -316,6 +316,9 @@ window.__ModuleLoader__.load({
       'sync.stashPop': '恢复最近一次暂存',
       'op.done': '{label}：已完成',
       'op.failed': '{label}失败：{message}',
+      'op.running': '正在{label}…',
+      'op.runningPlain': '操作进行中…',
+      'op.cancelled': '{label}：已取消',
       'op.stale': '当前运行的 Host 还没有这个操作，需要重启 DSH 让插件的 Host 端重新加载。',
       'verb.update': '更新项目',
       'verb.fetch': '抓取',
@@ -514,6 +517,9 @@ window.__ModuleLoader__.load({
       'sync.stashPop': 'Apply the newest stash',
       'op.done': '{label}: done',
       'op.failed': '{label} failed: {message}',
+      'op.running': '{label}…',
+      'op.runningPlain': 'Working…',
+      'op.cancelled': '{label}: cancelled',
       'op.stale': 'The running Host does not have this operation yet; restart DSH so the plugin host reloads.',
       'verb.update': 'Update',
       'verb.fetch': 'Fetch',
@@ -600,6 +606,13 @@ window.__ModuleLoader__.load({
       stashPop: 'verb.stashPop',
     }
 
+    /** How each notice kind reads in the band under the diff. */
+    const NOTICE_KIND = {
+      ok: { className: 'dshgc-notice-ok', role: 'status' },
+      info: { className: 'dshgc-notice-info', role: 'status' },
+      error: { className: 'dshgc-notice-error', role: 'alert' },
+    }
+
     /**
      * Read the panel preferences.
      * @returns {{ autoRefresh: boolean, selectByDefault: boolean, updateStrategy: string }} current prefs.
@@ -658,13 +671,15 @@ window.__ModuleLoader__.load({
      * Call one Host API method.
      * @param {string} method - status, diff, or commit.
      * @param {object} payload - JSON body.
+     * @param {AbortSignal} [signal] - set to hang up on a call that will not answer.
      * @returns {Promise<object>} response data.
      */
-    async function api(method, payload) {
+    async function api(method, payload, signal) {
       const response = await fetch(API_BASE + method, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(payload ?? {}),
+        signal,
       })
       const text = await response.text()
       let body = null
@@ -1045,6 +1060,10 @@ window.__ModuleLoader__.load({
       const [dialog, setDialog] = useState(null)
       /** One sync/branch operation running; the panel is busy while it lasts. */
       const [opBusy, setOpBusy] = useState(false)
+      /** What the running operation is called, for the progress band. */
+      const [opLabel, setOpLabel] = useState('')
+      /** The in-flight sync/branch call, so the progress band can hang up on it. */
+      const opAbortRef = useRef(null)
       const autoSelectRef = useRef(true)
       /** Set while the panel should preview the first changed file by itself. */
       const autoPreviewRef = useRef(true)
@@ -1687,10 +1706,15 @@ window.__ModuleLoader__.load({
        */
       const runOp = useCallback(async (method, payload, label, close) => {
         if (opBusy || cwd === '') return null
+        // git can sit on its own connect timeout for a minute and a half, so the
+        // call carries a controller the progress band can hang up on.
+        const controller = new AbortController()
+        opAbortRef.current = controller
         setOpBusy(true)
+        setOpLabel(label)
         setNotice(null)
         try {
-          const result = await api(method, { cwd, sessionId, ...payload })
+          const result = await api(method, { cwd, sessionId, ...payload }, controller.signal)
           if (result.status !== null && result.status !== undefined) setData({ ...result.status, cwd })
           setBranchData(null)
           if (close === true) {
@@ -1700,15 +1724,37 @@ window.__ModuleLoader__.load({
           setNotice({ kind: 'ok', text: t('op.done', { label }) })
           return result
         } catch (error) {
+          setBranchData(null)
+          // Cancelling is the user's own decision, not a git failure.
+          if (error?.name === 'AbortError') {
+            setNotice({ kind: 'info', text: t('op.cancelled', { label }) })
+            await refresh({ silent: true })
+            return null
+          }
           const detail = errorText(t, error)
           setNotice({ kind: 'error', text: t('op.failed', { label, message: detail }) })
-          setBranchData(null)
           await refresh({ silent: true })
           return null
         } finally {
+          opAbortRef.current = null
           setOpBusy(false)
+          setOpLabel('')
         }
       }, [cwd, opBusy, refresh, sessionId, t])
+
+      /**
+       * Stop the operation the progress band is showing. The Host kills git, and
+       * the abort frees the panel either way, so an older Host with no `cancel`
+       * route still leaves the button useful.
+       * @returns {void}
+       */
+      const cancelOp = useCallback(() => {
+        const controller = opAbortRef.current
+        if (controller === null) return
+        opAbortRef.current = null
+        void api('cancel', { cwd, sessionId }).catch(() => {})
+        controller.abort()
+      }, [cwd, sessionId])
 
       /**
        * Open the compare dialog and fill it in.
@@ -2317,10 +2363,17 @@ window.__ModuleLoader__.load({
         })),
         notice !== null
           ? h('div', {
-            className: `dshgc-notice-bar ${notice.kind === 'error' ? 'dshgc-notice-error' : 'dshgc-notice-ok'}`,
-            role: notice.kind === 'error' ? 'alert' : 'status',
+            className: `dshgc-notice-bar ${(NOTICE_KIND[notice.kind] ?? NOTICE_KIND.ok).className}`,
+            role: (NOTICE_KIND[notice.kind] ?? NOTICE_KIND.ok).role,
           }, notice.text)
           : null,
+        renderOpProgress({
+          busy: opBusy,
+          label: opLabel,
+          cancelable: opAbortRef.current !== null,
+          onCancel: cancelOp,
+          t,
+        }),
         view?.repo !== null && view?.repo !== undefined && files.length > 0 ? h('footer', { className: 'dshgc-commit' },
           h('div', { className: 'dshgc-commit-row' },
             h('label', { className: 'dshgc-check' },
@@ -2341,7 +2394,7 @@ window.__ModuleLoader__.load({
             value: message,
             rows: 3,
             spellCheck: false,
-            onChange: event => { setMessage(event.target.value); if (notice?.kind === 'error') setNotice(null) },
+            onChange: event => { setMessage(event.target.value); if (notice?.kind === 'error' || notice?.kind === 'info') setNotice(null) },
           }),
           h('div', { className: 'dshgc-commit-actions' },
             h('button', {
@@ -2390,6 +2443,31 @@ window.__ModuleLoader__.load({
             ),
           ),
         ) : null,
+      )
+    }
+
+    /**
+     * The band that says a remote call is still in flight. A fetch against a
+     * host that will not answer sits on git's own connect timeout, and without
+     * this the greyed-out buttons just read as a panel that froze for good.
+     * @param {object} view - `busy`, `label`, `cancelable`, `onCancel`, `t`.
+     * @returns {object | null} the bar, or nothing while the panel is idle.
+     */
+    function renderOpProgress(view) {
+      const { busy, label, cancelable, onCancel, t } = view
+      if (busy !== true) return null
+      const text = label === '' ? t('op.runningPlain') : t('op.running', { label })
+      return h('div', { className: 'dshgc-progress', role: 'progressbar', 'aria-label': text },
+        h('span', { className: 'dshgc-progress-label' }, text),
+        h('span', { className: 'dshgc-progress-track' }, h('span', { className: 'dshgc-progress-bar' })),
+        cancelable === true
+          ? h('button', {
+            type: 'button',
+            className: 'dshgc-icon-button dshgc-progress-cancel dshgc-tip',
+            title: t('op.cancel'), 'aria-label': t('op.cancel'), 'data-tip': t('op.cancel'),
+            onClick: () => { onCancel() },
+          }, h(CloseIcon))
+          : null,
       )
     }
 
@@ -3971,6 +4049,14 @@ window.__ModuleLoader__.load({
 .dshgc-notice-bar{padding:0 16px 8px;font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
 .dshgc-notice-ok{color:var(--dsw-alias-state-success-primary)}
 .dshgc-notice-error{color:var(--dsw-alias-state-error-primary)}
+.dshgc-notice-info{color:var(--dsw-alias-label-secondary)}
+.dshgc-progress{flex:none;display:flex;align-items:center;gap:10px;padding:0 16px 10px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary)}
+.dshgc-progress-label{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dshgc-progress-track{position:relative;flex:1 1 auto;min-width:48px;height:2px;border-radius:2px;overflow:hidden;background:var(--dsw-alias-bg-layer-2)}
+.dshgc-progress-bar{position:absolute;top:0;bottom:0;left:-35%;width:35%;border-radius:2px;background:var(--dsw-alias-brand-primary);animation:dshgc-progress 1.2s ease-in-out infinite}
+/* The cancel button sits a hair smaller than the toolbar's, so the band stays one line tall. */
+.dshgc-progress-cancel{flex:none;width:22px;height:22px;border-radius:5px}
+@keyframes dshgc-progress{to{left:100%}}
 .dshgc-hint{margin:0;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-tertiary)}
 /* The plugin's own configuration section on its 插件 page. The host wraps it in
    a bare flex section with no chrome of its own, so this brings all of it. */

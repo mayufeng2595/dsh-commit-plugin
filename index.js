@@ -261,6 +261,8 @@ async function handleRequest(req, res, settings, touchedBySession, ctx) {
       data = await remotesOf(payload.cwd, settings)
     } else if (method === 'remote') {
       data = await remoteOf(payload.cwd, payload.sessionId, payload, settings, touchedBySession)
+    } else if (method === 'cancel') {
+      data = await cancelOf(payload.cwd, settings)
     } else {
       throw new ApiError('not-found', `unknown method "${method}"`, 404)
     }
@@ -420,7 +422,7 @@ function fail(code, message) {
  * Run git with an argv array; resolves for any exit code.
  * @param {string} cwd - working directory.
  * @param {string[]} args - git arguments.
- * @param {{ input?: string, timeoutMs?: number }} [options] - stdin and deadline.
+ * @param {{ input?: string, timeoutMs?: number, cancellable?: boolean }} [options] - stdin, deadline, cancel handle.
  * @param {object} settings - normalized row configuration.
  * @returns {Promise<{ code: number | string, stdout: string, stderr: string, truncated: boolean }>} outcome.
  */
@@ -442,12 +444,23 @@ function runGit(cwd, args, options, settings) {
       resolvePromise({ code: 'spawn-error', stdout: '', stderr: messageOf(error), truncated: false })
       return
     }
+    // Only the long remote operations ask to be tracked; a status poll that got
+    // cancelled by mistake would be worse than the wait it saved.
+    const track = options?.cancellable === true ? trackGit(cwd, child) : null
     const timeoutMs = options?.timeoutMs ?? GIT_TIMEOUT_MS
     const out = []
     const err = []
     let outBytes = 0
     let truncated = false
     const timer = setTimeout(() => { child.kill('SIGKILL') }, timeoutMs)
+    let settled = false
+    const settle = (outcome) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (track !== null) track.release()
+      resolvePromise(outcome)
+    }
     child.stdout.on('data', (chunk) => {
       if (outBytes >= 8 * 1024 * 1024) { truncated = true; return }
       out.push(chunk)
@@ -455,12 +468,27 @@ function runGit(cwd, args, options, settings) {
     })
     child.stderr.on('data', (chunk) => { err.push(chunk) })
     child.on('error', (error) => {
-      clearTimeout(timer)
-      resolvePromise({ code: 'spawn-error', stdout: '', stderr: messageOf(error), truncated })
+      settle({ code: 'spawn-error', stdout: '', stderr: messageOf(error), truncated })
+    })
+    // A cancel answers when the process is gone, not when its output closes:
+    // git hands its pipes to grandchildren, and one of those can sit for a
+    // while after git itself is killed.
+    child.on('exit', () => {
+      if (track === null || track.record.cancelled !== true) return
+      settle({
+        code: 'cancelled',
+        stdout: Buffer.concat(out).toString('utf8'),
+        stderr: Buffer.concat(err).toString('utf8').trim(),
+        truncated,
+      })
+      // Drop the pipes those grandchildren still hold, or the answer waits for
+      // them as well and the host keeps a dead operation alive.
+      child.stdin.destroy()
+      child.stdout.destroy()
+      child.stderr.destroy()
     })
     child.on('close', (code) => {
-      clearTimeout(timer)
-      resolvePromise({
+      settle({
         code: code === null ? 'killed' : code,
         stdout: Buffer.concat(out).toString('utf8'),
         stderr: Buffer.concat(err).toString('utf8').trim(),
@@ -470,6 +498,50 @@ function runGit(cwd, args, options, settings) {
     child.stdin.on('error', () => {})
     child.stdin.end(options?.input ?? undefined)
   })
+}
+
+/** Git processes the panel may stop, keyed by the directory they run in. */
+const cancellableGit = new Map()
+
+/**
+ * Keep one running git process addressable until it is gone.
+ * @param {string} cwd - the directory the process runs in.
+ * @param {import('node:child_process').ChildProcess} child - the process.
+ * @returns {{ record: { cancelled: boolean }, release: () => void }} handle.
+ */
+function trackGit(cwd, child) {
+  const record = { child, cancelled: false }
+  let rows = cancellableGit.get(cwd)
+  if (rows === undefined) {
+    rows = new Set()
+    cancellableGit.set(cwd, rows)
+  }
+  rows.add(record)
+  return {
+    record,
+    release() {
+      rows.delete(record)
+      if (rows.size === 0) cancellableGit.delete(cwd)
+    },
+  }
+}
+
+/**
+ * Stop the git operations one repository has in flight.
+ * @param {unknown} cwd - project directory.
+ * @param {object} settings - normalized row configuration.
+ * @returns {Promise<{ killed: number }>} how many processes were stopped.
+ */
+async function cancelOf(cwd, settings) {
+  const root = await repoRoot(cwd, settings)
+  const rows = cancellableGit.get(root)
+  if (rows === undefined) return { killed: 0 }
+  let killed = 0
+  for (const record of Array.from(rows)) {
+    record.cancelled = true
+    if (record.child.kill('SIGKILL')) killed += 1
+  }
+  return { killed }
 }
 
 /**
@@ -1572,13 +1644,15 @@ const PLAIN_REF_FORMAT = '%(refname:short)\t%(objectname:short)\t%(contents:subj
  * Run one git command and turn a non-zero exit into an API error.
  * @param {string} root - repository root.
  * @param {string[]} args - git arguments.
- * @param {{ input?: string, timeoutMs?: number }} [options] - stdin and deadline.
+ * @param {{ input?: string, timeoutMs?: number, cancellable?: boolean }} [options] - stdin, deadline, cancel handle.
  * @param {object} settings - normalized row configuration.
  * @param {string} failCode - error code when nothing else is in progress.
  * @returns {Promise<{ code: number | string, stdout: string, stderr: string, truncated: boolean }>} outcome, code 0.
  */
 async function mustGit(root, args, options, settings, failCode) {
   const result = await runGit(root, args, options, settings)
+  // The panel asked for this, so it is not a git failure and needs no state probe.
+  if (result.code === 'cancelled') throw new ApiError('cancelled', `git ${args[0]} was cancelled`)
   if (result.code !== 0) {
     const state = await operationState(root, settings)
     throw new ApiError(state === null ? failCode : `${state}-interrupted`, textOf(result) || 'git failed', 500)
@@ -1598,7 +1672,7 @@ async function mustGit(root, args, options, settings, failCode) {
  * @returns {Promise<{ output: string, status: object }>} operation payload.
  */
 async function syncOp(root, args, options, settings, sessionId, touchedBySession, failCode) {
-  const result = await mustGit(root, args, options, settings, failCode)
+  const result = await mustGit(root, args, { ...options, cancellable: true }, settings, failCode)
   const status = await statusOf(root, sessionId, settings, touchedBySession)
   return { output: textOf(result), status }
 }

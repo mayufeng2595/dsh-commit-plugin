@@ -613,3 +613,62 @@ console.log('SMOKE6 OK')
   server3.close()
 }
 console.log('SMOKE7 OK')
+
+// Eighth scenario: a remote that never answers. `ext::` runs its command as the
+// transport, so the fetch just hangs, which is what a dead host looks like from
+// here. The panel has to be able to stop it instead of waiting out git.
+{
+  const dir8 = await mkdtemp(join(tmpdir(), 'dshgc-cancel-'))
+  const run8 = args => execFileSync('git', args, { cwd: dir8, encoding: 'utf8' })
+  run8(['init', '-q', '-b', 'main'])
+  run8(['config', 'user.email', 'test@example.com'])
+  run8(['config', 'user.name', 'Test'])
+  run8(['commit', '-q', '--allow-empty', '-m', 'init'])
+  // ext is refused unless the repository allows it, exactly as for a user.
+  run8(['config', 'protocol.ext.allow', 'user'])
+  run8(['remote', 'add', 'slow', 'ext::sleep 30'])
+
+  const server8 = createServer((req, res) => { void route.handler(req, res) })
+  await new Promise(resolve => server8.listen(0, '127.0.0.1', resolve))
+  const origin8 = `http://127.0.0.1:${String(server8.address().port)}`
+  /**
+   * Call one method and hand back whichever envelope arrived.
+   * @param {string} method - route suffix.
+   * @param {object} payload - JSON body.
+   * @returns {Promise<{ status: number, body: object }>} response.
+   */
+  const ask8 = async (method, payload) => {
+    const response = await fetch(`${origin8}/dsh-git-commit/api/${method}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    })
+    return { status: response.status, body: await response.json() }
+  }
+
+  assert.deepEqual(await ask8('cancel', { cwd: dir8 }), { status: 200, body: { ok: true, data: { killed: 0 } } },
+    'nothing in flight means nothing to cancel')
+
+  const startedAt = Date.now()
+  const hanging = ask8('fetch', { cwd: dir8, remote: 'slow' })
+  // Give git a moment to spawn the transport, then keep trying until it lands.
+  let killed = 0
+  for (let attempt = 0; attempt < 30 && killed === 0; attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    killed = (await ask8('cancel', { cwd: dir8 })).body.data.killed
+  }
+  assert.ok(killed >= 1, 'the hung fetch was stopped')
+  const { status, body } = await hanging
+  const elapsed = Date.now() - startedAt
+  console.log('cancel ->', status, JSON.stringify(body.error), `${elapsed}ms`)
+  assert.equal(body.ok, false)
+  assert.equal(body.error.code, 'cancelled')
+  assert.ok(elapsed < 10_000, `cancel answered in ${elapsed}ms, not the 30s the transport sleeps`)
+
+  // The repository is untouched by all that, and still answers normally.
+  const after = await ask8('status', { cwd: dir8 })
+  assert.equal(after.body.ok, true, 'the panel can still read the repository')
+  assert.equal(after.body.data.repo.branch, 'main')
+
+  await rm(dir8, { recursive: true, force: true })
+  server8.close()
+}
+console.log('SMOKE8 OK')
