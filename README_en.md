@@ -46,7 +46,8 @@ The panel in practice — the file list and the two-pane diff:
    immediately, with no restart and no config edit.
 2. The tab reads the bound Session's working directory automatically; use the **项目** selector only
    to point this tab at another repository in the workspace.
-3. Click a file row to expand its diff against `HEAD`; untracked files show an all-added diff. The
+3. Click a file row to expand its diff against `HEAD` (or open it in the external seat chosen by
+   **File diff location**, item 8); untracked files show an all-added diff. The
    two panes are aligned row by row, a changed row marks the words that moved on top of the line
    tint, and the divider the two versions share draws a connector over every changed block, so
    scanning down the middle finds the edits.
@@ -62,7 +63,17 @@ The panel in practice — the file list and the two-pane diff:
    `HEAD`, staged-but-uncommitted additions are removed, and untracked files are deleted. It asks
    for confirmation first; this cannot be undone.
 8. The gear popover toggles auto-refresh and whether a freshly opened project starts with everything
-   checked, and picks how **更新项目** pulls (merge, rebase, or fast-forward only).
+   checked, and picks how **更新项目** pulls (merge, rebase, or fast-forward only). **File diff
+   location** decides where the diff opens: **In the commit page** (the default) is the panel's own
+   two-pane preview; **In the sidebar** opens the comparison as a "File Diff" tab in DSH's right
+   sidebar; **In a floating window** floats it into a draggable, resizable in-page window that can be
+   docked back at any time. When the panel itself already lives in the right sidebar, the sidebar
+   option reads **Open a new sidebar tab**: the diff tab shares the panel's pane, and the tab strip
+   switches between them. With an external location the file list owns the whole panel, and clicking
+   a file — or a commit in the history — opens or updates the comparison there; click-to-edit,
+   autosave and the change rails work exactly as inline, and a successful commit closes the external
+   diff. On a DSH build without a right sidebar the external options are disabled and the diff stays
+   inline. This setting lives in the browser and applies immediately.
 9. Everything in the branch popup runs git directly and reports its output in the notice bar:
    **更新项目** pulls with the chosen method, **抓取** fetches every remote, **推送** pushes the
    current branch and creates its upstream when it has none, **签出** switches branches, and a
@@ -98,7 +109,8 @@ The panel in practice — the file list and the two-pane diff:
     five filters (search, branch, user, date, path) grows an **×** beside it while it holds a value,
     clearing it in one click. Entering the history view always resets the branch filter to unselected.
     The history stays reachable with a clean working tree, and reloads itself after a
-    successful pull, merge, or similar operation.
+    successful pull, merge, or similar operation. The commit detail and the commit diff follow
+     **File diff location** too.
 
 The history view in practice — branch graph, log filters and a commit's diff:
 

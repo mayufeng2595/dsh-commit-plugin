@@ -27,6 +27,14 @@ window.__ModuleLoader__.load({
     /** This plugin's seat identity, reused as the conversation view id, the
      *  right-sidebar tab type id/kind, and the sidebar tab body's slot key. */
     const VIEW_ID = 'git-commit'
+    /** The external file-diff view's tab type id/kind and slot key. Registered
+     *  whenever the right-sidebar services exist, whatever seat the panel takes,
+     *  so the 文件比对位置 setting can send the diff there from either seat. */
+    const DIFF_TAB_ID = 'git-commit-diff'
+    /** The diff view's fixed resource address: one tab per session, deduplicated
+     *  across docked panes and floating windows alike, while the navigation
+     *  params carry which file or commit it shows. */
+    const DIFF_ADDRESS = `dsh-resource://${DIFF_TAB_ID}/view`
     /** The profile entry id this plugin runs under. The Host settings service
      *  keys every configuration form by entry id, so this names both the form
      *  this half edits and the `placement` field inside it. */
@@ -178,7 +186,112 @@ window.__ModuleLoader__.load({
       return () => viewWakeups.delete(wake)
     }
 
+    /** Right-sidebar navigation controller, null until the services arrive
+     *  (and on builds without a right sidebar at all). */
+    let diffSeatController = null
+    /** Components watching the controller's arrival and departure. */
+    const diffSeatListeners = new Set()
+    /** Mounted diff tabs watching for their content going stale. */
+    const diffStaleListeners = new Set()
 
+    /**
+     * Publish the right-sidebar controller (or its loss) to mounted views.
+     * @param {object | null} controller - the `sidebarRight` service.
+     */
+    function setDiffSeatController(controller) {
+      diffSeatController = controller ?? null
+      for (const listener of [...diffSeatListeners]) listener()
+    }
+
+    /**
+     * Tell the external diff tab that a project's working tree moved on (a
+     * commit landed, or the panel switched project); the tab showing that
+     * project closes itself.
+     * @param {string} cwd - the project whose diff is now stale.
+     */
+    function notifyDiffStale(cwd) {
+      for (const listener of [...diffStaleListeners]) listener(cwd)
+    }
+
+    /**
+     * Watch for stale-content notices.
+     * @param {function} listener - receives the stale project's cwd.
+     * @returns {function} unsubscriber.
+     */
+    function subscribeDiffStale(listener) {
+      diffStaleListeners.add(listener)
+      return () => diffStaleListeners.delete(listener)
+    }
+
+    /** Mounted diff tabs that can flush their pending edits on request. */
+    const diffFlushHandlers = new Set()
+
+    /**
+     * Register one diff tab's pending-edit flush.
+     * @param {() => Promise<void>} handler - writes typed text to disk.
+     * @returns {function} unsubscriber.
+     */
+    function subscribeDiffFlush(handler) {
+      diffFlushHandlers.add(handler)
+      return () => diffFlushHandlers.delete(handler)
+    }
+
+    /**
+     * Land every external diff tab's pending edits before the panel reads or
+     * discards the working tree (a commit, a rollback).
+     * @returns {Promise<void>} settles after every flush attempt.
+     */
+    async function flushExternalDiff() {
+      for (const handler of [...diffFlushHandlers]) {
+        try { await handler() } catch { /* best effort: the write reports its own error */ }
+      }
+    }
+
+    /**
+     * Watch the external diff seat's availability.
+     * @param {function} listener - called on every change.
+     * @returns {function} unsubscriber.
+     */
+    function subscribeDiffSeat(listener) {
+      diffSeatListeners.add(listener)
+      return () => diffSeatListeners.delete(listener)
+    }
+
+    /**
+     * The 文件比对位置 options, whose middle seat reads differently once the
+     * panel itself lives in the sidebar: there the diff opens as a new tab
+     * beside the panel instead of revealing the column.
+     * @param {'tab' | 'sidebar'} seat - where the commit panel is mounted.
+     * @returns {Array<{ value: string, label: string }>} value and locale key.
+     */
+    function diffPlacementOptions(seat) {
+      return [
+        { value: 'inline', label: 'settings.diffPlacement.inline' },
+        { value: 'sidebar', label: seat === 'sidebar' ? 'settings.diffPlacement.sidebarNew' : 'settings.diffPlacement.sidebar' },
+        { value: 'float', label: 'settings.diffPlacement.float' },
+      ]
+    }
+
+    /**
+     * Open (or reveal) the external diff tab with one file's or commit's
+     * parameters. The resource address deduplicates across docked panes and
+     * floating windows, and `destination` seats it natively: a float leaves the
+     * column as it is, a docked open reveals the column without splitting.
+     * @param {object | null} controller - the `sidebarRight` service.
+     * @param {string} address - the diff view's resource address.
+     * @param {object} params - navigation payload for the diff body.
+     * @param {boolean} wantFloat - settle the tab in a floating panel.
+     * @returns {boolean} whether the seat took it.
+     */
+    function sendDiffToSeat(controller, address, params, wantFloat) {
+      if (controller === null || controller === undefined) return false
+      try {
+        controller.openResource(address, { params, destination: wantFloat ? 'float' : 'sidebar' })
+        return true
+      } catch {
+        return false
+      }
+    }
 
     const zh = {
       'panel.title': '提交',
@@ -209,6 +322,12 @@ window.__ModuleLoader__.load({
       'settings.update.merge': '合并',
       'settings.update.rebase': '变基',
       'settings.update.ffOnly': '仅快进',
+      'settings.diffPlacement': '文件比对位置',
+      'settings.diffPlacement.inline': '提交页面展示',
+      'settings.diffPlacement.sidebar': '侧边栏展示',
+      'settings.diffPlacement.sidebarNew': '打开新的侧边栏',
+      'settings.diffPlacement.float': '独立窗口展示',
+      'diff.tabTitle': '文件比对',
       'header.project': '项目',
       'header.branch': '当前分支',
       'header.changes': '当前变动',
@@ -436,6 +555,12 @@ window.__ModuleLoader__.load({
       'settings.update.merge': 'Merge',
       'settings.update.rebase': 'Rebase',
       'settings.update.ffOnly': 'Fast-forward only',
+      'settings.diffPlacement': 'File diff location',
+      'settings.diffPlacement.inline': 'In the commit page',
+      'settings.diffPlacement.sidebar': 'In the sidebar',
+      'settings.diffPlacement.sidebarNew': 'Open a new sidebar tab',
+      'settings.diffPlacement.float': 'In a floating window',
+      'diff.tabTitle': 'File Diff',
       'header.project': 'Project',
       'header.branch': 'Branch',
       'header.changes': 'Changes',
@@ -667,10 +792,10 @@ window.__ModuleLoader__.load({
 
     /**
      * Read the panel preferences.
-     * @returns {{ autoRefresh: boolean, selectByDefault: boolean, updateStrategy: string }} current prefs.
+     * @returns {{ autoRefresh: boolean, selectByDefault: boolean, updateStrategy: string, diffPlacement: string }} current prefs.
      */
     function readPrefs() {
-      const fallback = { autoRefresh: true, selectByDefault: true, updateStrategy: 'merge' }
+      const fallback = { autoRefresh: true, selectByDefault: true, updateStrategy: 'merge', diffPlacement: 'inline' }
       try {
         const raw = window.localStorage.getItem(PREFS_KEY)
         if (raw === null || raw === '') return fallback
@@ -681,18 +806,35 @@ window.__ModuleLoader__.load({
           updateStrategy: ['merge', 'rebase', 'ff-only'].includes(parsed.updateStrategy)
             ? parsed.updateStrategy
             : fallback.updateStrategy,
+          diffPlacement: ['inline', 'sidebar', 'float'].includes(parsed.diffPlacement)
+            ? parsed.diffPlacement
+            : fallback.diffPlacement,
         }
       } catch {
         return fallback
       }
     }
 
+    /** Views watching preference writes, so an external diff tab re-seats itself. */
+    const prefsListeners = new Set()
+
     /**
-     * Persist the panel preferences.
+     * Watch every preference write made in this window.
+     * @param {function} listener - receives the new prefs.
+     * @returns {function} unsubscriber.
+     */
+    function subscribePrefs(listener) {
+      prefsListeners.add(listener)
+      return () => prefsListeners.delete(listener)
+    }
+
+    /**
+     * Persist the panel preferences and tell the mounted views.
      * @param {object} prefs - new value.
      */
     function writePrefs(prefs) {
       try { window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)) } catch { /* storage can be unavailable */ }
+      for (const listener of [...prefsListeners]) listener(prefs)
     }
 
     /** Sidebar/tab glyph: one commit node between two history stems. */
@@ -987,6 +1129,224 @@ window.__ModuleLoader__.load({
       return typeof fallback === 'string' ? fallback : ''
     }
 
+    /**
+     * One horizontal drag. The pointer paints straight onto the element once per
+     * frame and only the final position reaches React: a list holding thousands
+     * of rows cannot afford a re-render per mousemove, which is what made the
+     * divider stutter. The page locks its cursor and stops selecting text until
+     * the pointer is up.
+     * @param {number} startX - where the press landed, so a click keeps the width.
+     * @param {(clientX: number) => void} onMove - paint one pointer position.
+     * @param {(clientX: number) => void} onStop - commit where the drag ended.
+     * @param {{ current: boolean }} draggingRef - flag the poll waits out.
+     */
+    function dragHorizontally(startX, onMove, onStop, draggingRef) {
+      let lastX = startX
+      let pending = 0
+      const paint = () => { pending = 0; onMove(lastX) }
+      /** @param {MouseEvent} moveEvent - the pointer moving. */
+      const move = (moveEvent) => {
+        lastX = moveEvent.clientX
+        // Several events can land in one frame; the screen only repaints once.
+        if (pending === 0) pending = window.requestAnimationFrame(paint)
+      }
+      const stop = () => {
+        if (pending !== 0) { window.cancelAnimationFrame(pending); onMove(lastX) }
+        window.removeEventListener('mousemove', move)
+        window.removeEventListener('mouseup', stop)
+        draggingRef.current = false
+        document.body.style.cursor = ''
+        document.body.style.userSelect = ''
+        onStop(lastX)
+      }
+      draggingRef.current = true
+      document.body.style.cursor = 'col-resize'
+      document.body.style.userSelect = 'none'
+      window.addEventListener('mousemove', move)
+      window.addEventListener('mouseup', stop)
+    }
+
+    /**
+     * The diff pane's whole working machinery — the always-editable working-tree
+     * body, its debounced autosave, the gutter, the mirrored vertical scroll and
+     * the draggable splitter — in one hook, so the inline preview column and the
+     * external diff tab run the exact same code.
+     * @param {object} options - view context.
+     * @param {string} options.cwd - project directory the writes go to.
+     * @param {function} options.t - translate this plugin's dictionary.
+     * @param {object | null} options.preview - the preview state being shown.
+     * @param {{ current: boolean }} options.draggingRef - shared drag flag.
+     * @param {(text: string) => void} options.onWriteError - surface a failed write.
+     * @returns {object} the refs, state and handlers `renderPreview` consumes.
+     */
+    function useDiffEditor({ cwd, t, preview, draggingRef, onWriteError }) {
+      /** Working-tree pane autosave badge: idle | saving | saved. */
+      const [saveState, setSaveState] = useState('idle')
+      /** Width share of the left diff pane, 0.2 – 0.8. */
+      const [splitRatio, setSplitRatio] = useState(0.5)
+      const diffBoxRef = useRef(null)
+      const leftPaneRef = useRef(null)
+      const rightPaneRef = useRef(null)
+      /** The always-editable working-tree body and its line-number gutter. */
+      const editBodyRef = useRef(null)
+      const editGutterRef = useRef(null)
+      const editTimerRef = useRef(0)
+      /** Last text written to disk, so a no-op save is skipped. */
+      const lastSavedRef = useRef('')
+      const previewRef = useRef(null)
+      previewRef.current = preview
+      const syncingScrollRef = useRef(false)
+
+      /**
+       * Current working-tree text as typed in the editable body. Placeholder
+       * islands (deleted lines, hunk headers) are not file lines and are
+       * skipped; a block holding soft newlines counts as that many lines.
+       * @returns {string | null} the file text, or null with no body mounted.
+       */
+      const bodyText = () => {
+        const body = editBodyRef.current
+        if (body === null) return null
+        const parts = []
+        for (const child of body.children) {
+          if (child.getAttribute('contenteditable') === 'false') continue
+          parts.push(...child.textContent.split('\n'))
+        }
+        return parts.join('\n')
+      }
+
+      /** Repaint the gutter numbers from the body's current blocks. */
+      const syncGutter = useCallback(() => {
+        const body = editBodyRef.current
+        const gutter = editGutterRef.current
+        if (body === null || gutter === null) return
+        const cells = []
+        let number = 0
+        for (const child of body.children) {
+          if (child.getAttribute('contenteditable') === 'false') {
+            cells.push('')
+            continue
+          }
+          const pieces = child.textContent.split('\n').length
+          for (let k = 0; k < pieces; k += 1) {
+            number += 1
+            cells.push(String(number))
+          }
+        }
+        gutter.innerHTML = cells.map(cell => `<div class="dshgc-gutter-cell">${cell}</div>`).join('')
+      }, [])
+
+      /**
+       * Write the typed pane text back to the working tree when it changed.
+       * @returns {Promise<void>} settles after the write attempt.
+       */
+      const flushSave = useCallback(async () => {
+        const shown = previewRef.current
+        if (shown === null || shown.loading === true || shown.error !== undefined) return
+        // A historical preview describes a commit, not the working tree.
+        if (shown.readOnly === true) return
+        if (shown.truncated === true || shown.kind === 'binary' || shown.kind === 'tooLarge') return
+        if (!hasWorkingTreeContent(Array.isArray(shown.rows) ? shown.rows : [])) return
+        const content = bodyText()
+        if (content === null || content === lastSavedRef.current) return
+        setSaveState('saving')
+        try {
+          await api('write', { cwd, path: shown.path, content })
+          lastSavedRef.current = content
+          setSaveState('saved')
+          window.setTimeout(() => setSaveState(previous => (previous === 'saved' ? 'idle' : previous)), 1600)
+        } catch (error) {
+          setSaveState('idle')
+          onWriteError(t('error.write', { message: error instanceof Error ? error.message : String(error) }))
+        }
+      }, [cwd, t, onWriteError])
+      const flushSaveRef = useRef(flushSave)
+      flushSaveRef.current = flushSave
+
+      /** Typing renumbers the gutter at once and schedules the debounced write. */
+      const onEditInput = useCallback(() => {
+        // Word marks describe the text as it was diffed, so the line being
+        // typed on loses them rather than going on showing a stale range.
+        const block = editedBlock()
+        if (block !== null) block.querySelectorAll('.dshgc-word').forEach(node => node.removeAttribute('class'))
+        syncGutter()
+        window.clearTimeout(editTimerRef.current)
+        editTimerRef.current = window.setTimeout(() => { void flushSave() }, 800)
+      }, [flushSave, syncGutter])
+
+      /**
+       * Drag the divider between the two versions. The panes always fill the
+       * pane width, so only their ratio changes — never a page-level scroll.
+       * @param {React.MouseEvent} event - mousedown on the splitter.
+       */
+      const startSplitDrag = useCallback((event) => {
+        const box = diffBoxRef.current
+        if (box === null) return
+        event.preventDefault()
+        const rect = box.getBoundingClientRect()
+        const share = clientX => Math.min(0.8, Math.max(0.2, (clientX - rect.left) / rect.width))
+        dragHorizontally(
+          event.clientX,
+          clientX => { box.style.setProperty('--dshgc-left-share', `${(share(clientX) * 100).toFixed(2)}%`) },
+          clientX => { setSplitRatio(share(clientX)) },
+          draggingRef,
+        )
+      }, [draggingRef])
+
+      /**
+       * Mirror vertical scrolling between the two versions so the rows stay
+       * side by side; horizontal scrolling stays independent.
+       * @param {string} side - which pane moved.
+       * @param {React.UIEvent} event - scroll event.
+       */
+      const syncPaneScroll = useCallback((side, event) => {
+        // The connector column lives outside the scroll containers, so it
+        // follows the panes through a variable the drag and the rails share.
+        const box = diffBoxRef.current
+        if (box !== null) box.style.setProperty('--dshgc-scroll-y', `${event.currentTarget.scrollTop}px`)
+        if (syncingScrollRef.current) return
+        const source = event.currentTarget
+        const other = side === 'left' ? rightPaneRef.current : leftPaneRef.current
+        if (other === null) return
+        syncingScrollRef.current = true
+        other.scrollTop = source.scrollTop
+        window.requestAnimationFrame(() => { syncingScrollRef.current = false })
+      }, [])
+
+      // A file opens on its first change: both versions are scrolled by the
+      // same amount, so the columns start on the same line.
+      useEffect(() => {
+        if (preview === null || preview.loading === true || preview.error !== undefined) return
+        const rows = Array.isArray(preview.rows) ? preview.rows : []
+        const firstChange = rows.findIndex(row => row.type === 'add' || row.type === 'del' || row.type === 'mod')
+        const target = firstChange > 0 ? firstChange : 0
+        window.requestAnimationFrame(() => {
+          for (const pane of [leftPaneRef.current, rightPaneRef.current]) {
+            if (pane === null || pane === undefined) continue
+            pane.scrollTop = Math.max(0, target * 18 - pane.clientHeight / 2 + 18)
+          }
+        })
+      }, [preview])
+
+      // The gutter numbers come from the body's blocks, so every freshly
+      // painted preview needs one gutter pass once its DOM exists.
+      useEffect(() => {
+        const id = window.requestAnimationFrame(() => { syncGutter() })
+        return () => { window.cancelAnimationFrame(id) }
+      }, [preview, cwd, syncGutter])
+
+      // Leaving the view must not lose typed text: flush on the way out.
+      useEffect(() => () => {
+        window.clearTimeout(editTimerRef.current)
+        void flushSaveRef.current()
+      }, [])
+
+      return {
+        saveState, setSaveState, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef,
+        editBodyRef, editGutterRef, editTimerRef, lastSavedRef,
+        flushSave, onEditInput, startSplitDrag, syncPaneScroll,
+      }
+    }
+
     function GitCommitView(props) {
       const { t } = props
       const sessionId = resolveSessionId(props)
@@ -1056,10 +1416,6 @@ window.__ModuleLoader__.load({
       const [loadError, setLoadError] = useState('')
       const [selected, setSelected] = useState(() => new Set())
       const [selectedPath, setSelectedPath] = useState('')
-      /** Working-tree pane autosave badge: idle | saving | saved. */
-      const [saveState, setSaveState] = useState('idle')
-      /** Width share of the left diff pane, 0.2 – 0.8. */
-      const [splitRatio, setSplitRatio] = useState(0.5)
       /** Width of the file list in px, or null while the CSS default holds. */
       const [listWidth, setListWidth] = useState(null)
       /** The panel root, measured so the layout can react to its own seat. */
@@ -1074,28 +1430,34 @@ window.__ModuleLoader__.load({
       const branchSubRef = useRef(null)
       /** True while the seat is too narrow for the side-by-side split. */
       const [narrow, setNarrow] = useState(false)
-      const diffBoxRef = useRef(null)
       const splitRef = useRef(null)
       /** True while a divider is under the pointer, so the poll can wait out the drag. */
       const draggingRef = useRef(false)
-      const leftPaneRef = useRef(null)
-      const rightPaneRef = useRef(null)
-      /** The always-editable working-tree body and its line-number gutter. */
-      const editBodyRef = useRef(null)
-      const editGutterRef = useRef(null)
-      const editTimerRef = useRef(0)
-      /** Last text written to disk, so a no-op save is skipped. */
-      const lastSavedRef = useRef('')
-      const previewRef = useRef(null)
       const flushSaveRef = useRef(null)
-      const syncingScrollRef = useRef(false)
       const [preview, setPreview] = useState(null)
-      previewRef.current = preview
       const [message, setMessage] = useState('')
       const [busy, setBusy] = useState(false)
       const [notice, setNotice] = useState(null)
+      // The diff pane's editing, scroll sync and splitter live in one hook so
+      // the external diff tab runs the exact same machinery as the inline one.
+      const showDiffError = useCallback(text => setNotice({ kind: 'error', text }), [])
+      const {
+        saveState, setSaveState, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef,
+        editBodyRef, editGutterRef, editTimerRef, lastSavedRef,
+        flushSave, onEditInput, startSplitDrag, syncPaneScroll,
+      } = useDiffEditor({ cwd, t, preview, draggingRef, onWriteError: showDiffError })
+      flushSaveRef.current = flushSave
       const [draftCwd, setDraftCwd] = useState('')
       const [prefs, setPrefs] = useState(readPrefs)
+      /** Which seat this panel instance is mounted into (the wrapper says so). */
+      const seat = props.seat === 'sidebar' ? 'sidebar' : 'tab'
+      /** Whether the right-sidebar services exist to host an external diff. */
+      const [diffSeatReady, setDiffSeatReady] = useState(diffSeatController !== null)
+      useEffect(() => subscribeDiffSeat(() => setDiffSeatReady(diffSeatController !== null)), [])
+      /** The diff lives outside the panel: the inline preview column stands down. */
+      const externalDiff = prefs.diffPlacement !== 'inline' && diffSeatReady
+      const externalDiffRef = useRef(externalDiff)
+      externalDiffRef.current = externalDiff
       const [groupByDir, setGroupByDir] = useState(true)
       const [collapsedDirs, setCollapsedDirs] = useState(() => new Set())
       /** Group keys ('changes' | 'unversioned') the user folded away. */
@@ -1174,6 +1536,8 @@ window.__ModuleLoader__.load({
         // Text typed into the previous project's pane belongs on disk first.
         window.clearTimeout(editTimerRef.current)
         void flushSaveRef.current?.()
+        // The external diff belongs to the previous project too.
+        notifyDiffStale(cwd)
         // Drop every value derived from the previous directory before its
         // status can be mistaken for this one.
         requestRef.current += 1
@@ -1251,8 +1615,10 @@ window.__ModuleLoader__.load({
           setLoadError('')
           const files = Array.isArray(next.files) ? next.files : []
           // The IDE opens the first change by itself; so does this panel.
-          // The history view owns the right pane, so it is left alone.
-          if (autoPreviewRef.current && files.length > 0 && historyOpenRef.current !== true) {
+          // The history view owns the right pane, so it is left alone. An
+          // external diff waits for an explicit click instead of popping a
+          // sidebar or window open on every project.
+          if (autoPreviewRef.current && files.length > 0 && historyOpenRef.current !== true && externalDiffRef.current !== true) {
             autoPreviewRef.current = false
             void openPreviewRef.current?.(files[0])
           }
@@ -1309,85 +1675,22 @@ window.__ModuleLoader__.load({
       }, [partiallySelected])
 
       /**
-       * Current working-tree text as typed in the editable body. Placeholder
-       * islands (deleted lines, hunk headers) are not file lines and are
-       * skipped; a block holding soft newlines counts as that many lines.
-       * @returns {string | null} the file text, or null with no body mounted.
+       * Hand one diff to the external seat, remembering the tab so a commit or
+       * project switch can close the stale view again.
+       * @param {object} params - navigation payload for the diff tab.
+       * @returns {boolean} whether the seat took it.
        */
-      const bodyText = () => {
-        const body = editBodyRef.current
-        if (body === null) return null
-        const parts = []
-        for (const child of body.children) {
-          if (child.getAttribute('contenteditable') === 'false') continue
-          parts.push(...child.textContent.split('\n'))
-        }
-        return parts.join('\n')
-      }
-
-      /** Repaint the gutter numbers from the body's current blocks. */
-      const syncGutter = useCallback(() => {
-        const body = editBodyRef.current
-        const gutter = editGutterRef.current
-        if (body === null || gutter === null) return
-        const cells = []
-        let number = 0
-        for (const child of body.children) {
-          if (child.getAttribute('contenteditable') === 'false') {
-            cells.push('')
-            continue
-          }
-          const pieces = child.textContent.split('\n').length
-          for (let k = 0; k < pieces; k += 1) {
-            number += 1
-            cells.push(String(number))
-          }
-        }
-        gutter.innerHTML = cells.map(cell => `<div class="dshgc-gutter-cell">${cell}</div>`).join('')
-      }, [])
-
-      /**
-       * Write the typed pane text back to the working tree when it changed.
-       * @returns {Promise<void>} settles after the write attempt.
-       */
-      const flushSave = useCallback(async () => {
-        const shown = previewRef.current
-        if (shown === null || shown.loading === true || shown.error !== undefined) return
-        // A historical preview describes a commit, not the working tree.
-        if (shown.readOnly === true) return
-        if (shown.truncated === true || shown.kind === 'binary' || shown.kind === 'tooLarge') return
-        if (!hasWorkingTreeContent(Array.isArray(shown.rows) ? shown.rows : [])) return
-        const content = bodyText()
-        if (content === null || content === lastSavedRef.current) return
-        setSaveState('saving')
-        try {
-          await api('write', { cwd, path: shown.path, content })
-          lastSavedRef.current = content
-          setSaveState('saved')
-          window.setTimeout(() => setSaveState(previous => (previous === 'saved' ? 'idle' : previous)), 1600)
-        } catch (error) {
-          setSaveState('idle')
-          setNotice({ kind: 'error', text: t('error.write', { message: error instanceof Error ? error.message : String(error) }) })
-        }
-      }, [cwd, t])
-      flushSaveRef.current = flushSave
-
-      /** Typing renumbers the gutter at once and schedules the debounced write. */
-      const onEditInput = useCallback(() => {
-        // Word marks describe the text as it was diffed, so the line being
-        // typed on loses them rather than going on showing a stale range.
-        const block = editedBlock()
-        if (block !== null) block.querySelectorAll('.dshgc-word').forEach(node => node.removeAttribute('class'))
-        syncGutter()
-        window.clearTimeout(editTimerRef.current)
-        editTimerRef.current = window.setTimeout(() => { void flushSave() }, 800)
-      }, [flushSave, syncGutter])
+      const routeDiff = useCallback((params) => {
+        return sendDiffToSeat(diffSeatController, DIFF_ADDRESS, params, prefs.diffPlacement === 'float')
+      }, [prefs.diffPlacement])
 
       /**
        * Show one file's change on the right: a two-column diff for a tracked
        * file, or the whole content for an untracked one. The working-tree side
        * arrives ready to type in; its text is read back for the autosave, so
-       * the file content is fetched alongside the diff.
+       * the file content is fetched alongside the diff. With 文件比对位置 set
+       * to an external seat, the diff opens there instead and the inline
+       * column stays empty.
        * @param {object} file - status entry.
        */
       const openPreview = useCallback(async (file) => {
@@ -1397,9 +1700,14 @@ window.__ModuleLoader__.load({
         await flushSave()
         if (diffTokenRef.current !== token) return
         setSelectedPath(file.path)
-        setPreview({ loading: true, path: file.path })
         window.clearTimeout(editTimerRef.current)
         setSaveState('idle')
+        if (externalDiff) {
+          setPreview(null)
+          routeDiff({ mode: 'file', cwd, path: file.path, origPath: file.origPath ?? null })
+          return
+        }
+        setPreview({ loading: true, path: file.path })
         try {
           const [result, read] = await Promise.all([
             api('preview', { cwd, path: file.path, origPath: file.origPath }),
@@ -1420,7 +1728,7 @@ window.__ModuleLoader__.load({
           if (diffTokenRef.current !== token) return
           setPreview({ path: file.path, error: error instanceof Error ? error.message : String(error), rows: [] })
         }
-      }, [cwd, flushSave])
+      }, [cwd, flushSave, externalDiff, routeDiff, setSaveState])
       openPreviewRef.current = openPreview
 
       /**
@@ -1480,6 +1788,11 @@ window.__ModuleLoader__.load({
         setHistoryHash(hash)
         setPreview(null)
         setSelectedPath('')
+        if (externalDiff) {
+          setCommitDetail(null)
+          routeDiff({ mode: 'commit', cwd, hash })
+          return
+        }
         setCommitDetail({ loading: true, hash })
         try {
           const data = await api('show', { cwd, hash })
@@ -1489,7 +1802,7 @@ window.__ModuleLoader__.load({
           if (detailTokenRef.current !== token) return
           setCommitDetail({ loading: false, hash, error: errorText(t, error) })
         }
-      }, [cwd, t])
+      }, [cwd, t, externalDiff, routeDiff])
 
       /**
        * Show one file's change inside the selected commit, read-only.
@@ -1500,6 +1813,11 @@ window.__ModuleLoader__.load({
         const token = diffTokenRef.current + 1
         diffTokenRef.current = token
         setSelectedPath(file.path)
+        if (externalDiff) {
+          setPreview(null)
+          routeDiff({ mode: 'commit-file', cwd, path: file.path, origPath: file.origPath ?? null, rev: hash })
+          return
+        }
         setPreview({ loading: true, path: file.path })
         try {
           const result = await api('preview', { cwd, path: file.path, origPath: file.origPath, rev: hash })
@@ -1509,7 +1827,7 @@ window.__ModuleLoader__.load({
           if (diffTokenRef.current !== token) return
           setPreview({ path: file.path, error: errorText(t, error), rows: [] })
         }
-      }, [cwd, t])
+      }, [cwd, t, externalDiff, routeDiff])
 
       /** Leave the file diff and return to the commit's own detail. */
       const closeCommitFile = useCallback(() => {
@@ -1517,6 +1835,46 @@ window.__ModuleLoader__.load({
         setPreview(null)
         setSelectedPath('')
       }, [])
+
+      // Moving 文件比对位置 keeps the current selection: the inline column
+      // reloads it, or the external tab receives it. The external tab re-seats
+      // (or closes) itself through its own prefs subscription.
+      const diffPlacementPrevRef = useRef(prefs.diffPlacement)
+      useEffect(() => {
+        const previous = diffPlacementPrevRef.current
+        diffPlacementPrevRef.current = prefs.diffPlacement
+        if (previous === prefs.diffPlacement) return
+        window.clearTimeout(editTimerRef.current)
+        void flushSave()
+        if (prefs.diffPlacement === 'inline') {
+          if (selectedPath !== '') {
+            if (historyOpen) {
+              const entry = (commitDetail?.data?.files ?? []).find(file => file.path === selectedPath)
+              void openCommitFile(historyHash, entry ?? { path: selectedPath, origPath: null })
+            } else {
+              const file = files.find(entry => entry.path === selectedPath)
+              if (file !== undefined) void openPreview(file)
+            }
+          } else if (historyOpen && historyHash !== '') {
+            void openCommit(historyHash)
+          }
+          return
+        }
+        setPreview(null)
+        setCommitDetail(null)
+        if (!externalDiff) return
+        if (selectedPath !== '') {
+          if (historyOpen) {
+            const entry = (commitDetail?.data?.files ?? []).find(file => file.path === selectedPath)
+            routeDiff({ mode: 'commit-file', cwd, path: selectedPath, origPath: entry?.origPath ?? null, rev: historyHash })
+          } else {
+            const file = files.find(entry => entry.path === selectedPath)
+            routeDiff({ mode: 'file', cwd, path: selectedPath, origPath: file?.origPath ?? null })
+          }
+        } else if (historyOpen && historyHash !== '') {
+          routeDiff({ mode: 'commit', cwd, hash: historyHash })
+        }
+      }, [prefs.diffPlacement, externalDiff, flushSave, selectedPath, historyOpen, historyHash, commitDetail, files, cwd, openPreview, openCommit, openCommitFile, routeDiff])
 
       /** Flip between the working-tree view and the commit history. */
       const toggleHistory = useCallback(() => {
@@ -1565,60 +1923,6 @@ window.__ModuleLoader__.load({
       }, [loadHistory])
 
       /**
-       * One horizontal drag. The pointer paints straight onto the element once per
-       * frame and only the final position reaches React: a list holding thousands
-       * of rows cannot afford a re-render per mousemove, which is what made the
-       * divider stutter. The page locks its cursor and stops selecting text until
-       * the pointer is up.
-       * @param {number} startX - where the press landed, so a click keeps the width.
-       * @param {(clientX: number) => void} onMove - paint one pointer position.
-       * @param {(clientX: number) => void} onStop - commit where the drag ended.
-       */
-      const dragHorizontally = useCallback((startX, onMove, onStop) => {
-        let lastX = startX
-        let pending = 0
-        const paint = () => { pending = 0; onMove(lastX) }
-        /** @param {MouseEvent} moveEvent - the pointer moving. */
-        const move = (moveEvent) => {
-          lastX = moveEvent.clientX
-          // Several events can land in one frame; the screen only repaints once.
-          if (pending === 0) pending = window.requestAnimationFrame(paint)
-        }
-        const stop = () => {
-          if (pending !== 0) { window.cancelAnimationFrame(pending); onMove(lastX) }
-          window.removeEventListener('mousemove', move)
-          window.removeEventListener('mouseup', stop)
-          draggingRef.current = false
-          document.body.style.cursor = ''
-          document.body.style.userSelect = ''
-          onStop(lastX)
-        }
-        draggingRef.current = true
-        document.body.style.cursor = 'col-resize'
-        document.body.style.userSelect = 'none'
-        window.addEventListener('mousemove', move)
-        window.addEventListener('mouseup', stop)
-      }, [])
-
-      /**
-       * Drag the divider between the two versions. The panes always fill the
-       * pane width, so only their ratio changes — never a page-level scroll.
-       * @param {React.MouseEvent} event - mousedown on the splitter.
-       */
-      const startSplitDrag = useCallback((event) => {
-        const box = diffBoxRef.current
-        if (box === null) return
-        event.preventDefault()
-        const rect = box.getBoundingClientRect()
-        const share = clientX => Math.min(0.8, Math.max(0.2, (clientX - rect.left) / rect.width))
-        dragHorizontally(
-          event.clientX,
-          clientX => { box.style.setProperty('--dshgc-left-share', `${(share(clientX) * 100).toFixed(2)}%`) },
-          clientX => { setSplitRatio(share(clientX)) },
-        )
-      }, [dragHorizontally])
-
-      /**
        * Drag the divider between the file list and the diff. The list follows the
        * pointer in pixels; the diff keeps whatever width is left over.
        * @param {React.MouseEvent} event - mousedown on the splitter.
@@ -1635,55 +1939,8 @@ window.__ModuleLoader__.load({
           event.clientX,
           clientX => { box.style.setProperty('--dshgc-list-width', `${widthAt(clientX)}px`) },
           clientX => { setListWidth(widthAt(clientX)) },
+          draggingRef,
         )
-      }, [dragHorizontally])
-
-      /**
-       * Mirror vertical scrolling between the two versions so the rows stay
-       * side by side; horizontal scrolling stays independent.
-       * @param {string} side - which pane moved.
-       * @param {React.UIEvent} event - scroll event.
-       */
-      const syncPaneScroll = useCallback((side, event) => {
-        // The connector column lives outside the scroll containers, so it
-        // follows the panes through a variable the drag and the rails share.
-        const box = diffBoxRef.current
-        if (box !== null) box.style.setProperty('--dshgc-scroll-y', `${event.currentTarget.scrollTop}px`)
-        if (syncingScrollRef.current) return
-        const source = event.currentTarget
-        const other = side === 'left' ? rightPaneRef.current : leftPaneRef.current
-        if (other === null) return
-        syncingScrollRef.current = true
-        other.scrollTop = source.scrollTop
-        window.requestAnimationFrame(() => { syncingScrollRef.current = false })
-      }, [diffBoxRef])
-
-      // A file opens on its first change: both versions are scrolled by the
-      // same amount, so the columns start on the same line.
-      useEffect(() => {
-        if (preview === null || preview.loading === true || preview.error !== undefined) return
-        const rows = Array.isArray(preview.rows) ? preview.rows : []
-        const firstChange = rows.findIndex(row => row.type === 'add' || row.type === 'del' || row.type === 'mod')
-        const target = firstChange > 0 ? firstChange : 0
-        window.requestAnimationFrame(() => {
-          for (const pane of [leftPaneRef.current, rightPaneRef.current]) {
-            if (pane === null || pane === undefined) continue
-            pane.scrollTop = Math.max(0, target * 18 - pane.clientHeight / 2 + 18)
-          }
-        })
-      }, [preview])
-
-      // The gutter numbers come from the body's blocks, so every freshly
-      // painted preview needs one gutter pass once its DOM exists.
-      useEffect(() => {
-        const id = window.requestAnimationFrame(() => { syncGutter() })
-        return () => { window.cancelAnimationFrame(id) }
-      }, [preview, cwd, syncGutter])
-
-      // Leaving the tab must not lose typed text: flush on the way out.
-      useEffect(() => () => {
-        window.clearTimeout(editTimerRef.current)
-        void flushSaveRef.current?.()
       }, [])
 
       const toggleSelected = useCallback((path) => {
@@ -1752,8 +2009,10 @@ window.__ModuleLoader__.load({
           return
         }
         // Text typed into the pane but not yet autosaved must be on disk
-        // before the commit reads the working tree.
+        // before the commit reads the working tree — including edits pending
+        // in an external diff tab.
         await flushSave()
+        if (externalDiffRef.current) await flushExternalDiff()
         busyRef.current = true
         requestRef.current += 1
         setBusy(true)
@@ -1770,6 +2029,8 @@ window.__ModuleLoader__.load({
           writeDraft(cwd, '')
           setSelectedPath('')
           setPreview(null)
+          // The committed file's external diff no longer describes the tree.
+          if (externalDiffRef.current) notifyDiffStale(cwd)
           setNotice(result.push === null || result.push === undefined
             ? { kind: 'ok', text: t('notice.committed', { hash: result.commit.hash, subject: result.commit.subject }) }
             : result.push.ok === true
@@ -1822,6 +2083,11 @@ window.__ModuleLoader__.load({
         const paths = Array.isArray(rollbackTarget?.paths) ? rollbackTarget.paths : []
         setRollbackTarget(null)
         if (paths.length === 0 || busy) return
+        // Pending edits must land before the discard, or the debounced write
+        // would resurrect them afterwards — inline and external alike.
+        window.clearTimeout(editTimerRef.current)
+        await flushSave()
+        if (externalDiffRef.current) await flushExternalDiff()
         busyRef.current = true
         requestRef.current += 1
         setBusy(true)
@@ -1835,6 +2101,7 @@ window.__ModuleLoader__.load({
           })
           setSelectedPath('')
           setPreview(null)
+          if (externalDiffRef.current) notifyDiffStale(cwd)
           if (result.status !== null && result.status !== undefined) setData({ ...result.status, cwd })
           setNotice({ kind: 'ok', text: t('notice.rolledBack', { count: result.rolledBack.length }) })
         } catch (error) {
@@ -1843,7 +2110,7 @@ window.__ModuleLoader__.load({
           busyRef.current = false
           setBusy(false)
         }
-      }, [busy, cwd, rollbackTarget, t])
+      }, [busy, cwd, flushSave, rollbackTarget, t])
 
       /**
        * Read the branch table the popup shows.
@@ -2619,6 +2886,24 @@ window.__ModuleLoader__.load({
                   h('option', { value: 'ff-only' }, t('settings.update.ffOnly')),
                 ),
               ),
+              h('label', { className: 'dshgc-pref dshgc-pref-row' },
+                h('span', null, t('settings.diffPlacement')),
+                h('select', {
+                  className: 'dshgc-select dshgc-select-tight',
+                  value: prefs.diffPlacement,
+                  'aria-label': t('settings.diffPlacement'),
+                  onChange: event => updatePref('diffPlacement', event.target.value),
+                },
+                  // The middle seat reads differently once the panel itself is
+                  // a sidebar tab; without the sidebar services only the inline
+                  // seat can actually be offered.
+                  ...diffPlacementOptions(seat).map(option => h('option', {
+                    key: option.value,
+                    value: option.value,
+                    disabled: option.value !== 'inline' && !diffSeatReady,
+                  }, t(option.label))),
+                ),
+              ),
             ) : null,
           ),
           h('button', {
@@ -2791,7 +3076,7 @@ window.__ModuleLoader__.load({
           cwd, data: view, files, loadError, t, selected, toggleSelected, toggleSection,
           groupByDir, collapsedDirs, toggleDir, busy, initRepository, retry: () => { void refresh() },
           collapsedSections, toggleSectionCollapse,
-          selectedPath, preview, openPreview,
+          selectedPath, preview, openPreview, externalDiff,
           historyOpen, history, historyHash, historyQuery, commitDetail, openCommit, openCommitFile, closeCommitFile, loadHistory,
           splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
           listWidth, splitRef, startListDrag,
@@ -2918,7 +3203,7 @@ window.__ModuleLoader__.load({
         groupByDir, collapsedDirs, toggleDir, busy, retry, initRepository, collapsedSections, toggleSectionCollapse,
         selectedPath, preview, openPreview, historyOpen, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef,
         startSplitDrag, syncPaneScroll, listWidth, splitRef, startListDrag,
-        saveState, editBodyRef, editGutterRef, onEditInput,
+        saveState, editBodyRef, editGutterRef, onEditInput, externalDiff,
       } = view
       if (cwd === '') {
         return emptyState(t('empty.noProject.title'), t('empty.noProject.body'))
@@ -3066,18 +3351,24 @@ window.__ModuleLoader__.load({
         ),
       )
 
+      const listColumn = h('div', { className: 'dshgc-listcol' },
+        h('div', { className: 'dshgc-list' },
+          sectionOf(t('section.changes'), changes, 'changes'),
+          sectionOf(t('section.unversioned'), unversioned, 'unversioned'),
+        ),
+      )
+      // With the diff in an external seat the list owns the whole body: no
+      // preview column, and no divider to drag against nothing.
+      if (externalDiff === true) {
+        return h('div', { className: 'dshgc-split dshgc-solo' }, listColumn)
+      }
       return h('div', {
         className: 'dshgc-split',
         ref: splitRef,
         // An unset width leaves the CSS default in charge; a drag takes over.
         style: listWidth === null || listWidth === undefined ? null : { '--dshgc-list-width': `${listWidth}px` },
       },
-        h('div', { className: 'dshgc-listcol' },
-          h('div', { className: 'dshgc-list' },
-            sectionOf(t('section.changes'), changes, 'changes'),
-            sectionOf(t('section.unversioned'), unversioned, 'unversioned'),
-          ),
-        ),
+        listColumn,
         h('div', {
           className: 'dshgc-splitter dshgc-list-split',
           role: 'separator',
@@ -3178,7 +3469,7 @@ window.__ModuleLoader__.load({
       const {
         t, history, historyHash, historyQuery, commitDetail, preview, openCommit, openCommitFile, closeCommitFile, loadHistory,
         splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
-        listWidth, splitRef, startListDrag, saveState, editBodyRef, editGutterRef, onEditInput,
+        listWidth, splitRef, startListDrag, saveState, editBodyRef, editGutterRef, onEditInput, externalDiff,
       } = view
       const allCommits = Array.isArray(history?.commits) ? history.commits : []
       const needle = typeof historyQuery === 'string' ? historyQuery.trim().toLowerCase() : ''
@@ -3240,36 +3531,13 @@ window.__ModuleLoader__.load({
         right = h('div', { className: 'dshgc-previewcol' }, h('div', { className: 'dshgc-preview-empty dshgc-preview-error' }, commitDetail.error))
       } else {
         const detail = commitDetail.data
-        const detailFiles = Array.isArray(detail.files) ? detail.files : []
         right = h('div', { className: 'dshgc-previewcol' },
-          h('div', { className: 'dshgc-commitdetail' },
-            h('div', { className: 'dshgc-commitdetail-head' },
-              h('span', { className: 'dshgc-history-hash' }, detail.hash),
-              h('span', { className: 'dshgc-commitdetail-meta' }, `${detail.author} · ${detail.date}`),
-            ),
-            h('div', { className: 'dshgc-commitdetail-subject' }, detail.subject),
-            detail.body !== '' ? h('pre', { className: 'dshgc-commitdetail-body' }, detail.body) : null,
-            h('div', { className: 'dshgc-commitdetail-files' },
-              h('div', { className: 'dshgc-branch-title' }, t('history.files')),
-              detailFiles.length === 0 ? h('div', { className: 'dshgc-history-note' }, t('history.noFiles')) : null,
-              ...detailFiles.slice(0, 500).map(entry => {
-                const kind = entry.status === 'A' ? 'added'
-                  : entry.status === 'D' ? 'deleted'
-                    : (entry.status === 'R' || entry.status === 'C') ? 'renamed' : 'modified'
-                return h('button', {
-                  key: `${entry.status}${entry.path}`,
-                  type: 'button',
-                  className: 'dshgc-commitfile',
-                  title: entry.origPath !== null && entry.origPath !== undefined ? `${entry.origPath} → ${entry.path}` : entry.path,
-                  onClick: () => { void openCommitFile(detail.hash, entry) },
-                },
-                  h('span', { className: `dshgc-code dshgc-code-${kind}`, title: statusLabel(kind, t), 'aria-hidden': 'true' }, statusCode({ kind })),
-                  h('span', { className: 'dshgc-path' }, entry.path),
-                )
-              }),
-            ),
-          ),
+          renderCommitDetail({ detail, t, onOpenFile: entry => { void openCommitFile(detail.hash, entry) } }),
         )
+      }
+      // The external diff seat owns the right column; the log owns the body.
+      if (externalDiff === true) {
+        return h('div', { className: 'dshgc-split dshgc-solo' }, list)
       }
       return h('div', {
         className: 'dshgc-split',
@@ -3285,6 +3553,190 @@ window.__ModuleLoader__.load({
           onMouseDown: startListDrag,
         }),
         right,
+      )
+    }
+
+    /**
+     * One commit's message and changed files, shared by the history view's
+     * right column and the external diff tab.
+     * @param {object} view - detail payload, translator, and file opener.
+     * @param {object} view.detail - the Host's `show` answer.
+     * @param {function} view.t - translate this plugin's dictionary.
+     * @param {(entry: object) => void} view.onOpenFile - open one changed file.
+     * @returns {React.ReactNode} the detail block.
+     */
+    function renderCommitDetail({ detail, t, onOpenFile }) {
+      const detailFiles = Array.isArray(detail.files) ? detail.files : []
+      return h('div', { className: 'dshgc-commitdetail' },
+        h('div', { className: 'dshgc-commitdetail-head' },
+          h('span', { className: 'dshgc-history-hash' }, detail.hash),
+          h('span', { className: 'dshgc-commitdetail-meta' }, `${detail.author} · ${detail.date}`),
+        ),
+        h('div', { className: 'dshgc-commitdetail-subject' }, detail.subject),
+        detail.body !== '' ? h('pre', { className: 'dshgc-commitdetail-body' }, detail.body) : null,
+        h('div', { className: 'dshgc-commitdetail-files' },
+          h('div', { className: 'dshgc-branch-title' }, t('history.files')),
+          detailFiles.length === 0 ? h('div', { className: 'dshgc-history-note' }, t('history.noFiles')) : null,
+          ...detailFiles.slice(0, 500).map(entry => {
+            const kind = entry.status === 'A' ? 'added'
+              : entry.status === 'D' ? 'deleted'
+                : (entry.status === 'R' || entry.status === 'C') ? 'renamed' : 'modified'
+            return h('button', {
+              key: `${entry.status}${entry.path}`,
+              type: 'button',
+              className: 'dshgc-commitfile',
+              title: entry.origPath !== null && entry.origPath !== undefined ? `${entry.origPath} → ${entry.path}` : entry.path,
+              onClick: () => onOpenFile(entry),
+            },
+              h('span', { className: `dshgc-code dshgc-code-${kind}`, title: statusLabel(kind, t), 'aria-hidden': 'true' }, statusCode({ kind })),
+              h('span', { className: 'dshgc-path' }, entry.path),
+            )
+          }),
+        ),
+      )
+    }
+
+    /**
+     * The external file-diff view: one right-sidebar tab, docked or floating,
+     * showing the file or commit the panel last clicked. It runs the same
+     * editing machinery as the inline column, and re-seats itself when the
+     * 文件比对位置 setting changes: float, dock, or close back to inline.
+     * @param {object} props - slot props: the framework's useTabInfo, t, controller.
+     * @returns {React.ReactNode} the tab body.
+     */
+    function GitCommitDiffTab(props) {
+      const { t, controller } = props
+      const info = props.useTabInfo()
+      const { tab } = info
+      const navigation = tab.navigation
+      const params = navigation?.params ?? {}
+      const cwd = typeof params.cwd === 'string' ? params.cwd : ''
+      const mode = params.mode === 'commit' ? 'commit' : params.mode === 'commit-file' ? 'commit-file' : 'file'
+      const path = typeof params.path === 'string' ? params.path : ''
+      const origPath = typeof params.origPath === 'string' ? params.origPath : null
+      const rev = typeof params.rev === 'string' ? params.rev : ''
+      const hash = typeof params.hash === 'string' ? params.hash : ''
+      const revision = navigation?.revision ?? 0
+      const [preview, setPreview] = useState(null)
+      const [detail, setDetail] = useState(null)
+      const [notice, setNotice] = useState(null)
+      const [reloadTick, setReloadTick] = useState(0)
+      const draggingRef = useRef(false)
+      const showDiffError = useCallback(text => setNotice({ kind: 'error', text }), [])
+      const {
+        saveState, setSaveState, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef,
+        editBodyRef, editGutterRef, lastSavedRef, flushSave, onEditInput, startSplitDrag, syncPaneScroll,
+      } = useDiffEditor({ cwd, t, preview, draggingRef, onWriteError: showDiffError })
+
+      // Every navigation (another file, another commit, or the refresh command)
+      // reloads the content; pending edits of the previous file land first.
+      useEffect(() => {
+        if (cwd === '') return undefined
+        let cancelled = false
+        void flushSave()
+        setSaveState('idle')
+        setNotice(null)
+        if (mode === 'commit') {
+          setPreview(null)
+          setDetail({ loading: true, hash })
+          api('show', { cwd, hash })
+            .then(data => { if (!cancelled) setDetail({ loading: false, hash, data }) })
+            .catch(error => { if (!cancelled) setDetail({ loading: false, hash, error: errorText(t, error) }) })
+        } else {
+          setDetail(null)
+          setPreview({ loading: true, path })
+          const readCall = mode === 'file' ? api('read', { cwd, path }).catch(() => null) : Promise.resolve(null)
+          Promise.all([
+            api('preview', { cwd, path, origPath, rev: mode === 'commit-file' ? rev : undefined }),
+            readCall,
+          ]).then(([result, read]) => {
+            if (cancelled) return
+            const rows = Array.isArray(result.rows) ? result.rows : []
+            let lastNo = 0
+            for (const row of rows) {
+              if (typeof row.newNo === 'number' && row.newNo > lastNo) lastNo = row.newNo
+            }
+            const content = read !== null && typeof read.content === 'string' ? read.content : null
+            lastSavedRef.current = content ?? ''
+            // git drops trailing blank context lines; the file still has them.
+            const extra = content === null ? 0 : Math.max(0, content.split('\n').length - lastNo)
+            setPreview({ ...result, loading: false, extraLines: extra })
+          }).catch(error => {
+            if (!cancelled) setPreview({ path, error: errorText(t, error), rows: [] })
+          })
+        }
+        return () => { cancelled = true }
+      }, [cwd, mode, path, origPath, rev, hash, revision, reloadTick, flushSave, setSaveState, lastSavedRef, t])
+
+      const infoRef = useRef(info)
+      infoRef.current = info
+      const paramsRef = useRef(params)
+      paramsRef.current = params
+
+      // A commit landed or the panel switched project: this tab's content no
+      // longer describes the tree, so it closes itself.
+      useEffect(() => subscribeDiffStale(staleCwd => {
+        if (paramsRef.current.cwd !== staleCwd) return
+        try { infoRef.current.tab.actions.close() } catch { /* already gone */ }
+      }), [])
+
+      // The panel commits or rolls back only after typed text here is on disk.
+      const flushRef = useRef(flushSave)
+      flushRef.current = flushSave
+      useEffect(() => subscribeDiffFlush(() => flushRef.current()), [])
+
+      // The setting moves this tab between seats without a reopen: a float
+      // becomes a window, a window docks back, and inline closes the tab.
+      const wantPrevRef = useRef(readPrefs().diffPlacement)
+      useEffect(() => subscribePrefs(next => {
+        const previous = wantPrevRef.current
+        wantPrevRef.current = next.diffPlacement
+        if (previous === next.diffPlacement) return
+        const current = infoRef.current
+        try {
+          if (next.diffPlacement === 'inline') { current.tab.actions.close(); return }
+          if (next.diffPlacement === 'float' && !current.panel.isFloating) controller.float(current.tab.id)
+          else if (next.diffPlacement === 'sidebar' && current.panel.isFloating) controller.dock(current.panel.id)
+        } catch { /* no session on screen to act on */ }
+      }), [controller])
+
+      // The sidebar's own refresh shortcut reloads this page's content.
+      useEffect(() => tab.actions.bindCommands({ refresh: () => setReloadTick(value => value + 1) }), [tab.actions])
+
+      /** Navigate this same tab to another payload (the address reveals it in place). */
+      const openHere = nextParams => { tab.actions.openResource(DIFF_ADDRESS, { params: nextParams }) }
+      let body
+      if (cwd === '') {
+        body = h('div', { className: 'dshgc-preview-empty' }, t('preview.hint'))
+      } else if (mode === 'commit') {
+        body = detail === null || detail.loading === true
+          ? h('div', { className: 'dshgc-preview-empty' }, h('span', { className: 'dshgc-spinner' }))
+          : detail.error !== undefined
+            ? h('div', { className: 'dshgc-preview-empty dshgc-preview-error' }, detail.error)
+            : h('div', { className: 'dshgc-difftab-scroll' }, renderCommitDetail({
+              detail: detail.data, t,
+              onOpenFile: entry => openHere({ mode: 'commit-file', cwd, rev: detail.data.hash, path: entry.path, origPath: entry.origPath ?? null }),
+            }))
+      } else {
+        body = h('div', { className: 'dshgc-difftab-body' },
+          mode === 'commit-file'
+            ? h('button', { type: 'button', className: 'dshgc-history-back', onClick: () => openHere({ mode: 'commit', cwd, hash: rev }) }, `← ${t('history.back')}`)
+            : null,
+          renderPreview({
+            preview, t, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
+            saveState, editBodyRef, editGutterRef, onEditInput,
+          }),
+        )
+      }
+      return h('div', { className: 'dshgc-root dshgc-difftab' },
+        h('style', null, CSS),
+        body,
+        notice !== null
+          ? h('div', {
+            className: `dshgc-notice-bar ${(NOTICE_KIND[notice.kind] ?? NOTICE_KIND.ok).className}`,
+            role: (NOTICE_KIND[notice.kind] ?? NOTICE_KIND.ok).role,
+          }, notice.text)
+          : null,
       )
     }
 
@@ -4557,16 +5009,56 @@ window.__ModuleLoader__.load({
 
       // The right sidebar's services may not exist yet, and a build without a
       // sidebar never supplies them, so this injection only arms the sidebar
-      // seat; the `tab` seat never waits on it.
-      ctx.inject(['sidebarRightTabs'], (injected) => {
+      // seat; the `tab` seat never waits on it. The external diff tab type
+      // registers here too, whatever seat the panel itself takes, so the
+      // 文件比对位置 setting can send the diff to the sidebar from either seat.
+      ctx.inject(['sidebarRightTabs', 'sidebarRight'], (injected) => {
         const tabs = injected.get('sidebarRightTabs')
         if (tabs === undefined || tabs === null || typeof tabs.register !== 'function') return
         injected.effect(() => {
           sidebarInjected = injected
+          const offDiff = registerDiffTab(injected, t)
+          setDiffSeatController(injected.get('sidebarRight'))
           settle()
-          return () => { sidebarInjected = null }
+          return () => {
+            sidebarInjected = null
+            setDiffSeatController(null)
+            if (offDiff !== null) offDiff()
+          }
         }, 'dsh-git-commit: sidebar services')
       })
+    }
+
+    /**
+     * Register the external diff tab type and its body beside the panel's own
+     * registration, so a click in either seat can open the diff in the sidebar.
+     * @param {object} injected - context that has the sidebar services.
+     * @param {function} t - translate this plugin's dictionary.
+     * @returns {function | null} disposer, or null when the seat is unavailable.
+     */
+    function registerDiffTab(injected, t) {
+      const tabs = injected.get('sidebarRightTabs')
+      const slots = injected.get('slots')
+      if (tabs === undefined || tabs === null || typeof tabs.register !== 'function') return null
+      if (slots === undefined || slots === null || typeof slots.inject !== 'function') return null
+      const controller = injected.get('sidebarRight') ?? null
+      const offType = tabs.register({
+        id: DIFF_TAB_ID,
+        kind: DIFF_TAB_ID,
+        // A resource type, so one address deduplicates across docked panes and
+        // floating windows; the params say which file or commit to show.
+        patterns: [`dsh-resource://${DIFF_TAB_ID}/**`],
+        canOpen: () => true,
+        title: () => t('diff.tabTitle'),
+      })
+      const offBody = slots.inject('sidebar.right.pane.tab', () => slots.register(
+        { name: 'sidebar.right.pane.tab', key: DIFF_TAB_ID },
+        (tabProps) => h(GitCommitDiffTab, Object.assign({}, tabProps, { t: tabProps?.t ?? t, controller })),
+      ))
+      return () => {
+        offBody()
+        offType()
+      }
     }
 
     /**
@@ -4615,7 +5107,7 @@ window.__ModuleLoader__.load({
         label: () => t('panel.title'),
         // Only values, never hooks: the view seat has no standard sources.
         inject: () => ({ viewSessionId: activeSessionId() ?? '' }),
-      }, GitCommitPanel))
+      }, (viewProps) => h(GitCommitPanel, Object.assign({}, viewProps, { seat: 'tab' }))))
     }
 
     /**
@@ -4648,7 +5140,7 @@ window.__ModuleLoader__.load({
         { name: 'sidebar.right.pane.tab', key: VIEW_ID },
         // This seat brings no locale kit, so the panel gets this plugin's
         // translator directly; a seat that does supply one keeps its own.
-        (tabProps) => h(GitCommitPanel, Object.assign({}, tabProps, { t: tabProps?.t ?? t })),
+        (tabProps) => h(GitCommitPanel, Object.assign({}, tabProps, { seat: 'sidebar', t: tabProps?.t ?? t })),
       ))
       return () => {
         offBody()
@@ -4812,6 +5304,12 @@ window.__ModuleLoader__.load({
 .dshgc-narrow .dshgc-listcol{width:auto;min-width:0;flex:0 0 40%;height:auto;border-right:0;border-bottom:1px solid var(--dsw-alias-border-l1)}
 .dshgc-narrow .dshgc-list-split{display:none}
 .dshgc-narrow .dshgc-previewcol{flex:1 1 0;min-height:0}
+/* The diff lives in an external seat: the list owns the whole body. */
+.dshgc-solo .dshgc-listcol{width:auto;min-width:0;flex:1 1 auto}
+.dshgc-narrow .dshgc-solo .dshgc-listcol{flex:1 1 auto;height:auto;border-bottom:0}
+/* The external diff tab: the same preview machinery in a sidebar body. */
+.dshgc-difftab-body{flex:1 1 0;min-height:0;display:flex;flex-direction:column}
+.dshgc-difftab-scroll{flex:1 1 0;min-height:0;overflow:auto}
 .dshgc-list{display:flex;flex-direction:column;gap:1px}
 .dshgc-row{display:flex;align-items:center;gap:8px;padding:3px 6px 3px 8px;border-radius:6px;min-width:0}
 .dshgc-row:hover{background:var(--dsw-alias-interactive-bg-hover)}

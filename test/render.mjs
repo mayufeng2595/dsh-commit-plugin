@@ -54,6 +54,7 @@ function loadHelpers() {
   const names = [
     'statusLabel', 'statusCode', 'splitFiles', 'buildTree', 'pathParts', 'emptyState', 'PanelIcon', 'Chevron',
     'renderPreview', 'renderLines', 'hasWorkingTreeContent', 'renderBody', 'renderHistory', 'graphRows', 'graphCell', 'GitCommitSettingsCard',
+    'renderCommitDetail', 'diffPlacementOptions', 'sendDiffToSeat',
     'diffText', 'changeBlocks', 'renderBridge',
     'BranchIcon', 'PullIcon', 'PushIcon', 'RemoteIcon', 'HistoryIcon', 'TagIcon', 'PlusIcon', 'MinusIcon',
     'matchesQuery', 'sinceForPreset', 'filterBranches', 'syncActions', 'branchActions', 'findBranch', 'submenuPlacement',
@@ -998,6 +999,69 @@ assert.equal(ui.sinceForPreset(''), '')
 assert.match(ui.sinceForPreset('today'), /^\d{4}-\d{2}-\d{2}$/)
 assert.match(ui.sinceForPreset('7'), /^\d{4}-\d{2}-\d{2}$/)
 assert.notEqual(ui.sinceForPreset('7'), ui.sinceForPreset('30'))
+
+/* ------------------------------------------------------------------ *
+ * 文件比对位置: the diff can leave the panel for a sidebar tab or a
+ * floating window; the inline column then stands down.
+ * ------------------------------------------------------------------ */
+// The option list follows the panel's own seat: the middle option reads
+// "侧边栏展示" from the top tab and "打开新的侧边栏" from the sidebar itself.
+const tabOptions = ui.diffPlacementOptions('tab')
+assert.deepEqual(tabOptions.map(option => option.value), ['inline', 'sidebar', 'float'])
+assert.deepEqual(tabOptions.map(option => option.label), [
+  'settings.diffPlacement.inline', 'settings.diffPlacement.sidebar', 'settings.diffPlacement.float',
+])
+const sidebarOptions = ui.diffPlacementOptions('sidebar')
+assert.equal(sidebarOptions[1].label, 'settings.diffPlacement.sidebarNew', 'the sidebar seat offers a new tab beside the panel')
+assert.equal(sidebarOptions[0].label, 'settings.diffPlacement.inline')
+assert.equal(sidebarOptions[2].label, 'settings.diffPlacement.float')
+
+// With the diff external, the working-tree body is the list alone: no preview
+// column and no divider to drag against nothing.
+const soloTree = ui.renderBody({ ...baseView, externalDiff: true })
+assert.equal(elements(soloTree, 'div').filter(node => node.props.className === 'dshgc-previewcol').length, 0, 'no inline preview column')
+assert.equal(elements(soloTree, 'div').filter(node => String(node.props.className).includes('dshgc-list-split')).length, 0, 'no list divider')
+assert.equal(elements(soloTree, 'div').filter(node => node.props.className === 'dshgc-listcol').length, 1, 'the file list stays')
+assert.ok(elements(soloTree, 'div').some(node => node.props.className === 'dshgc-split dshgc-solo'), 'the body marks the solo layout')
+assert.equal(elements(soloTree, 'button').filter(node => node.props.className === 'dshgc-row-main').length, 2, 'every file row still opens the diff')
+
+// The history view does the same: the log owns the body.
+const soloHistory = ui.renderHistory({ ...historyView, externalDiff: true })
+assert.equal(elements(soloHistory, 'div').filter(node => node.props.className === 'dshgc-previewcol').length, 0, 'no inline detail column')
+assert.ok(elements(soloHistory, 'div').some(node => node.props.className === 'dshgc-split dshgc-solo'))
+assert.equal(elements(soloHistory, 'div').filter(node => String(node.props.className).includes('dshgc-history-row')).length, 2, 'the commit log stays')
+
+// The commit detail block is shared with the external tab and opens files
+// through the callback it is handed.
+const detailCalls = []
+const detailTree = ui.renderCommitDetail({
+  detail: historyDetail.data, t, onOpenFile: entry => detailCalls.push(entry.path),
+})
+assert.equal(elements(detailTree, 'div').find(node => node.props.className === 'dshgc-commitdetail-subject').children[0], 'second commit')
+const detailFiles = elements(detailTree, 'button').filter(node => node.props.className === 'dshgc-commitfile')
+assert.equal(detailFiles.length, 4)
+detailFiles[3].props.onClick()
+assert.deepEqual(detailCalls, ['renamed.txt'])
+
+// sendDiffToSeat opens the diff's resource address with the payload and the
+// native destination: one tab per session, docked or floating, never a copy.
+const diffAddress = 'dsh-resource://git-commit-diff/view'
+function fakeController() {
+  const calls = []
+  return { calls, openResource: (address, options) => calls.push(['openResource', address, options]) }
+}
+const docked = fakeController()
+assert.equal(ui.sendDiffToSeat(docked, diffAddress, { mode: 'file', cwd: '/repo', path: 'a.ts' }, false), true)
+assert.deepEqual(docked.calls, [['openResource', diffAddress, { params: { mode: 'file', cwd: '/repo', path: 'a.ts' }, destination: 'sidebar' }]],
+  'a docked open carries the payload and asks for the sidebar host')
+const floated = fakeController()
+assert.equal(ui.sendDiffToSeat(floated, diffAddress, { mode: 'file', cwd: '/repo', path: 'a.ts' }, true), true)
+assert.deepEqual(floated.calls, [['openResource', diffAddress, { params: { mode: 'file', cwd: '/repo', path: 'a.ts' }, destination: 'float' }]],
+  'the window setting asks for the float host, which leaves the column as it is')
+// Without the sidebar services nothing opens and nothing throws.
+assert.equal(ui.sendDiffToSeat(null, diffAddress, {}, true), false)
+const broken = { openResource: () => { throw new Error('no session') } }
+assert.equal(ui.sendDiffToSeat(broken, diffAddress, {}, false), false)
 
 // Every label the view asks for has to exist in both dictionaries, or an
 // English panel would fall back to Chinese text (or to the raw key).

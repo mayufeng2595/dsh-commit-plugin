@@ -115,6 +115,18 @@ async function runCase({ withSidebar = true, scope = null } = {}) {
   const viewSeatCallbacks = []
   const sidebarSeatCallbacks = []
   const cardCallbacks = []
+  /** What the panel asked the right-sidebar controller to do. */
+  const sidebarCalls = []
+  const sidebarRightStub = {
+    openResource: (address, options) => sidebarCalls.push(['openResource', address, options]),
+    openTab: (kind, options) => sidebarCalls.push(['openTab', kind, options]),
+    close: tabId => sidebarCalls.push(['close', tabId]),
+    active: () => undefined,
+    isExpanded: () => true,
+    toggleExpanded: () => sidebarCalls.push(['toggleExpanded']),
+    float: tabId => sidebarCalls.push(['float', tabId]),
+    dock: paneId => sidebarCalls.push(['dock', paneId]),
+  }
   /** Seat and card disposers this case ran, in order. */
   const disposed = []
   /** The entry the client bound, captured from `configForms.get`. */
@@ -161,6 +173,7 @@ async function runCase({ withSidebar = true, scope = null } = {}) {
         callback({
           get: name => name === 'sidebarRightTabs'
             ? { register: (definition) => { tabTypes.push(definition); return () => { disposed.push('sidebar.tab-type') } } }
+            : name === 'sidebarRight' ? sidebarRightStub
             : name === 'slots' ? ctx.slots : undefined,
           effect: ctx.effect,
         })
@@ -194,23 +207,34 @@ async function runCase({ withSidebar = true, scope = null } = {}) {
   plugin.apply(ctx)
   // The seat mounts after the Host answers `config`.
   await new Promise(resolve => setTimeout(resolve, 20))
-  return { seats, tabTypes, viewSeatCallbacks, sidebarSeatCallbacks, cardCallbacks, bound, disposed, cleanups }
+  return { seats, tabTypes, viewSeatCallbacks, sidebarSeatCallbacks, cardCallbacks, bound, disposed, cleanups, sidebarCalls }
 }
 
-// 1. Default placement: the conversation view tab, as before this option.
+// 1. Default placement: the conversation view tab. The external diff tab type
+// registers anyway, so 文件比对位置 can send the diff to the sidebar from here.
 servedPlacement = 'tab'
 serveConfig = true
 {
   const { seats, tabTypes, viewSeatCallbacks, sidebarSeatCallbacks, cleanups } = await runCase({ scope: createScope({ status: 'unavailable' }) })
   assert.equal(viewSeatCallbacks.length, 1, 'injects the conversation view seat')
-  assert.equal(sidebarSeatCallbacks.length, 0, 'the sidebar seat stays untouched')
-  assert.equal(tabTypes.length, 0, 'no sidebar tab type is registered')
+  assert.equal(tabTypes.length, 1, 'the diff tab type registers regardless of the panel seat')
+  assert.equal(tabTypes[0].id, 'git-commit-diff')
+  assert.equal(tabTypes[0].kind, 'git-commit-diff')
+  assert.equal(tabTypes[0].title(), 'diff.tabTitle')
+  assert.deepEqual(Array.from(tabTypes[0].patterns), ['dsh-resource://git-commit-diff/**'], 'a resource type, deduplicated across panes and floats')
+  assert.equal(tabTypes[0].canOpen('dsh-resource://git-commit-diff/view'), true)
+  assert.equal(tabTypes[0].guide, undefined, 'the diff tab offers no start-page capsule')
+  assert.equal(sidebarSeatCallbacks.length, 1, 'the diff body injects the pane-tab seat')
   viewSeatCallbacks[0]()
   const body = seats.find(seat => seat.name === 'conversation.view')
   assert.ok(body, 'registers the view body')
   assert.equal(body.id, 'git-commit')
   assert.equal(body.locale, 'gitCommit')
   assert.equal(body.label(), 'panel.title')
+  sidebarSeatCallbacks[0]()
+  const diffBody = seats.find(seat => seat.name === 'sidebar.right.pane.tab')
+  assert.ok(diffBody, 'registers the diff body')
+  assert.equal(diffBody.key, 'git-commit-diff')
   for (const dispose of cleanups) dispose()
 }
 
@@ -219,19 +243,19 @@ servedPlacement = 'sidebar'
 {
   const { seats, tabTypes, viewSeatCallbacks, sidebarSeatCallbacks, cleanups } = await runCase({ scope: createScope({ status: 'unavailable' }) })
   assert.equal(viewSeatCallbacks.length, 0, 'the conversation tab is not mounted')
-  assert.equal(tabTypes.length, 1, 'registers one sidebar tab type')
-  const definition = tabTypes[0]
-  assert.equal(definition.id, 'git-commit')
+  assert.equal(tabTypes.length, 2, 'the panel and the external diff tab types both register')
+  const definition = tabTypes.find(row => row.id === 'git-commit')
   assert.equal(definition.kind, 'git-commit')
   assert.equal(definition.title(), 'panel.title')
   assert.equal(definition.guide.length, 1, 'the tab offers a start-page capsule')
   assert.equal(definition.guide[0].title(), 'panel.title')
   assert.equal(definition.guide[0].description(), 'guide.sidebar')
-  assert.equal(sidebarSeatCallbacks.length, 1, 'injects the sidebar pane-tab seat')
-  sidebarSeatCallbacks[0]()
-  const body = seats.find(seat => seat.name === 'sidebar.right.pane.tab')
+  assert.equal(sidebarSeatCallbacks.length, 2, 'both bodies inject the pane-tab seat')
+  for (const callback of sidebarSeatCallbacks) callback()
+  const body = seats.find(seat => seat.name === 'sidebar.right.pane.tab' && seat.key === 'git-commit')
   assert.ok(body, 'registers the panel body for the sidebar tab')
-  assert.equal(body.key, 'git-commit')
+  const diffBody = seats.find(seat => seat.name === 'sidebar.right.pane.tab' && seat.key === 'git-commit-diff')
+  assert.ok(diffBody, 'and the diff body beside it')
   for (const dispose of cleanups) dispose()
 }
 
@@ -249,9 +273,12 @@ servedPlacement = 'sidebar'
 servedPlacement = 'tab'
 serveConfig = false
 {
-  const { viewSeatCallbacks, sidebarSeatCallbacks, cleanups } = await runCase({ scope: createScope({ status: 'unavailable' }) })
+  const { seats, viewSeatCallbacks, sidebarSeatCallbacks, cleanups } = await runCase({ scope: createScope({ status: 'unavailable' }) })
   assert.equal(viewSeatCallbacks.length, 1, 'falls back to the conversation view seat')
-  assert.equal(sidebarSeatCallbacks.length, 0, 'never guesses the sidebar')
+  assert.equal(sidebarSeatCallbacks.length, 1, 'only the diff body uses the pane-tab seat')
+  for (const callback of sidebarSeatCallbacks) callback()
+  assert.equal(seats.find(seat => seat.name === 'sidebar.right.pane.tab' && seat.key === 'git-commit'), undefined,
+    'the panel itself never guesses the sidebar')
   serveConfig = true
   for (const dispose of cleanups) dispose()
 }
@@ -278,15 +305,15 @@ servedPlacement = 'tab'
   assert.equal(card.inject().configForm, scope, 'the section reads and writes through the form')
   // The form says sidebar even though the Host route answered tab.
   assert.equal(viewSeatCallbacks.length, 0, 'the live form outranks the Host answer')
-  assert.equal(tabTypes.length, 1, 'and mounts the sidebar seat')
+  assert.equal(tabTypes.length, 2, 'and mounts the sidebar seat beside the diff type')
 
   // 6. Flipping the setting moves the panel in place: the old seat is torn
   // down and the other one mounted, with no reload.
   scope.publish({ status: 'ready', value: { placement: 'tab' }, base: { placement: 'tab' }, user: {}, writable: true })
   assert.deepEqual(scope.writes, [], 'a Host-side change writes nothing back')
   assert.ok(viewSeatCallbacks.length === 1, 'the conversation tab is mounted')
-  assert.equal(tabTypes.length, 1, 'the sidebar tab type is not re-registered')
-  assert.ok(disposed.includes('sidebar.tab-type'), 'the sidebar tab type was unregistered')
+  assert.equal(tabTypes.length, 2, 'the panel type is not re-registered; the diff type stays')
+  assert.ok(disposed.includes('sidebar.tab-type'), 'the panel sidebar tab type was unregistered')
   assert.ok(disposed.includes('sidebar.right.pane.tab'), 'the sidebar body seat was released')
   for (const dispose of cleanups) dispose()
 }
@@ -298,7 +325,7 @@ servedPlacement = 'sidebar'
   const { tabTypes, cardCallbacks, viewSeatCallbacks, cleanups } = await runCase({ scope: null })
   assert.equal(cardCallbacks.length, 0, 'no section without an entry form to edit')
   assert.equal(viewSeatCallbacks.length, 0, 'the Host answer still decides')
-  assert.equal(tabTypes.length, 1, 'and mounts the seat it names')
+  assert.equal(tabTypes.length, 2, 'and mounts the seat it names beside the diff type')
   for (const dispose of cleanups) dispose()
 }
 
