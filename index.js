@@ -220,7 +220,7 @@ async function handleRequest(req, res, settings, touchedBySession, ctx) {
     } else if (method === 'status') {
       data = await statusOf(payload.cwd, payload.sessionId, settings, touchedBySession)
     } else if (method === 'preview') {
-      data = await previewOf(payload.cwd, payload.path, payload.origPath, settings)
+      data = await previewOf(payload.cwd, payload.path, payload.origPath, settings, payload.rev)
     } else if (method === 'diff') {
       data = await diffOf(payload.cwd, payload.path, payload.origPath, settings)
     } else if (method === 'commit') {
@@ -253,6 +253,10 @@ async function handleRequest(req, res, settings, touchedBySession, ctx) {
       data = await rebaseOf(payload.cwd, payload.sessionId, payload, settings, touchedBySession)
     } else if (method === 'compare') {
       data = await compareOf(payload.cwd, payload.ref, payload.base, settings)
+    } else if (method === 'log') {
+      data = await logOf(payload.cwd, payload, settings)
+    } else if (method === 'show') {
+      data = await showOf(payload.cwd, payload, settings)
     } else if (method === 'tracking') {
       data = await trackingOf(payload.cwd, payload.sessionId, payload, settings, touchedBySession)
     } else if (method === 'stash') {
@@ -1156,10 +1160,15 @@ async function writeTextOf(cwd, path, content, settings) {
   return { path: relativePath, bytes: Buffer.byteLength(content, 'utf8') }
 }
 
-async function previewOf(cwd, path, origPath, settings) {
+async function previewOf(cwd, path, origPath, settings, rev) {
   const root = await repoRoot(cwd, settings)
   const relativePath = safeRelative(root, path)
   const source = origPath === undefined || origPath === null ? null : safeRelative(root, origPath)
+  // A named revision asks for one commit's change, not the working tree's;
+  // that preview is read-only because it describes history.
+  if (rev !== undefined && rev !== null && rev !== '') {
+    return await commitPreview(root, relativePath, source, revName(rev, 'commit'), settings)
+  }
   const tracked = await runGit(root, ['ls-files', '--error-unmatch', '--', relativePath], undefined, settings)
   const hasHead = (await runGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD'], undefined, settings)).code === 0
   if (tracked.code !== 0) {
@@ -1206,6 +1215,57 @@ async function previewOf(cwd, path, origPath, settings) {
     additions: parsed.additions,
     deletions: parsed.deletions,
     truncated: truncated || parsed.rows.length > MAX_PREVIEW_ROWS,
+  }
+}
+
+/**
+ * One file's change inside a single commit, as read-only aligned rows.
+ *
+ * The left column is the parent's version (empty for a root commit) and the
+ * right column is the commit's own version, so the payload carries both short
+ * hashes and `readOnly` for the panel to label and lock the panes.
+ * @param {string} root - repository root.
+ * @param {string} relativePath - repository-relative path.
+ * @param {string | null} source - rename source path, when the entry has one.
+ * @param {string} rev - validated commit-ish.
+ * @param {object} settings - normalized row configuration.
+ * @returns {Promise<object>} preview payload.
+ */
+async function commitPreview(root, relativePath, source, rev, settings) {
+  const verified = await runGit(root, ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], undefined, settings)
+  if (verified.code !== 0) throw new ApiError('unknown-revision', `${rev} does not resolve to a commit`, 404)
+  const full = verified.stdout.trim()
+  const short = (await runGit(root, ['rev-parse', '--short', full], undefined, settings)).stdout.trim()
+  const parent = await runGit(root, ['rev-parse', '--verify', '--quiet', `${full}^`], undefined, settings)
+  const pathspec = ['--', relativePath]
+  if (source !== null) pathspec.push(source)
+  let result
+  let oldRef = null
+  if (parent.code === 0) {
+    oldRef = (await runGit(root, ['rev-parse', '--short', `${full}^`], undefined, settings)).stdout.trim()
+    result = await runGit(root, ['diff', '--no-color', '--no-ext-diff', '-U100000', `${full}^`, full, ...pathspec], { timeoutMs: GIT_TIMEOUT_MS }, settings)
+  } else {
+    // A root commit has no parent to diff against; diff-tree lists its whole
+    // tree as additions instead.
+    result = await runGit(root, ['diff-tree', '--root', '--no-commit-id', '-p', '--no-color', '--no-ext-diff', '-U100000', full, ...pathspec], { timeoutMs: GIT_TIMEOUT_MS }, settings)
+  }
+  if (result.code !== 0) throw new ApiError('git-failed', result.stderr || 'git diff failed', 500)
+  const text = result.stdout
+  if (/^Binary files .* differ$/m.test(text)) {
+    return { path: relativePath, kind: 'binary', untracked: false, readOnly: true, rev: short, oldRef, rows: [], additions: 0, deletions: 0, truncated: false }
+  }
+  const parsed = parseUnifiedRows(text)
+  return {
+    path: relativePath,
+    kind: 'text',
+    untracked: false,
+    readOnly: true,
+    rev: short,
+    oldRef,
+    rows: parsed.rows.slice(0, MAX_PREVIEW_ROWS),
+    additions: parsed.additions,
+    deletions: parsed.deletions,
+    truncated: result.truncated || parsed.rows.length > MAX_PREVIEW_ROWS,
   }
 }
 
@@ -2077,7 +2137,10 @@ async function branchesOf(cwd, settings) {
     2,
   )
     // `origin/HEAD` is a pointer, not a branch a person can check out.
-    .filter(([name]) => !name.endsWith('/HEAD'))
+    // `%(refname:short)` collapses `refs/remotes/<remote>/HEAD` to the bare
+    // remote name, so a real remote branch always carries a '/' and the
+    // pointer never does; drop both spellings.
+    .filter(([name]) => name.includes('/') && !name.endsWith('/HEAD'))
     .map(([name, oid, subject]) => ({
       name,
       remote: name.split('/')[0],
@@ -2336,17 +2399,34 @@ function parseNameStatusZ(raw) {
  * @param {string} root - repository root.
  * @param {string} range - the revision range.
  * @param {object} settings - normalized row configuration.
- * @returns {Promise<Array<{ hash: string, author: string, date: string, subject: string }>>} up to 50 rows.
+ * @param {{ maxCount?: number, skip?: number }} [options] - page size and offset; 50 / 0 by default.
+ * @param {{ maxCount?: number, skip?: number, author?: string, since?: string, path?: string }} [options] - page and filters.
+ * @returns {Promise<Array<{ hash: string, author: string, date: string, parents: string[], subject: string }>>} up to maxCount rows.
  */
-async function logRange(root, range, settings) {
+async function logRange(root, range, settings, options = {}) {
+  const maxCount = Number.isInteger(options.maxCount) && options.maxCount > 0 ? options.maxCount : 50
+  const skip = Number.isInteger(options.skip) && options.skip > 0 ? options.skip : 0
+  // %p carries the abbreviated parents so the panel can draw the branch graph.
+  const args = ['log', `--max-count=${maxCount}`, '--date=short', '--pretty=%h\t%an\t%ad\t%p\t%s']
+  if (skip > 0) args.push(`--skip=${skip}`)
+  if (typeof options.author === 'string' && options.author !== '') args.push(`--author=${options.author}`)
+  if (typeof options.since === 'string' && options.since !== '') args.push(`--since=${options.since}`)
+  args.push(range)
+  if (typeof options.path === 'string' && options.path !== '') args.push('--', options.path)
   const log = (await mustGit(
     root,
-    ['log', '--max-count=50', '--date=short', '--pretty=%h\t%an\t%ad\t%s', range],
+    args,
     undefined, settings, 'git-failed',
   )).stdout
   return log.split('\n').filter(line => line !== '').map(line => {
     const parts = line.split('\t')
-    return { hash: parts[0] ?? '', author: parts[1] ?? '', date: parts[2] ?? '', subject: parts.slice(3).join('\t') }
+    return {
+      hash: parts[0] ?? '',
+      author: parts[1] ?? '',
+      date: parts[2] ?? '',
+      parents: (parts[3] ?? '').split(' ').filter(part => part !== ''),
+      subject: parts.slice(4).join('\t'),
+    }
   })
 }
 
@@ -2381,6 +2461,139 @@ async function compareOf(cwd, ref, base, settings) {
     aheadCommits: await logRange(root, `${left}..${right}`, settings),
     behindCommits: await logRange(root, `${right}..${left}`, settings),
   }
+}
+
+/**
+ * One page of the commit history, newest first: the history view's list.
+ * @param {unknown} cwd - project directory.
+ * @param {unknown} payload - `ref` (omitted = every branch, `HEAD` = the current
+ *   one), `skip`, `limit` (1–1000, 200 by default), and the IDEA-style filters
+ *   `author`, `since`, `path`.
+ * @param {object} settings - normalized row configuration.
+ * @returns {Promise<{ commits: Array<object>, hasMore: boolean, skip: number, authors: string[] }>} one page.
+ */
+async function logOf(cwd, payload, settings) {
+  const root = await repoRoot(cwd, settings)
+  // No ref is the filter's unselected state: every branch, not just HEAD.
+  const ref = payload?.ref === undefined || payload?.ref === null || payload.ref === ''
+    ? '--all'
+    : revName(payload.ref, 'revision')
+  const skip = Number.isInteger(payload?.skip) && payload.skip >= 0 ? Math.min(payload.skip, 100_000) : 0
+  const author = authorName(payload?.author)
+  const since = sinceDate(payload?.since)
+  const path = payload?.path === undefined || payload?.path === null || payload.path === ''
+    ? ''
+    : safeRelative(root, payload.path)
+  // `--all` is not a revision: on an empty repository it simply lists nothing,
+  // so only a named ref needs to resolve up front.
+  if (ref !== '--all') {
+    const resolved = await runGit(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], undefined, settings)
+    if (resolved.code !== 0) {
+      // An unborn HEAD simply has no history yet; a named ref that does not
+      // resolve is a caller mistake.
+      if (ref === 'HEAD') return { commits: [], hasMore: false, skip, authors: [] }
+      throw new ApiError('unknown-revision', `${ref} does not resolve to a commit`, 404)
+    }
+  }
+  const limit = pageSizeOf(payload?.limit)
+  // One extra row answers "is there a next page" without a second count call.
+  const rows = await logRange(root, ref, settings, { maxCount: limit + 1, skip, author, since, path })
+  // The user filter lists every author on this ref, not just the loaded page.
+  const authors = await authorsOf(root, ref, settings)
+  return { commits: rows.slice(0, limit), hasMore: rows.length > limit, skip, authors }
+}
+
+/**
+ * Validate the history page size: 200 by default, 1–1000 when asked.
+ * @param {unknown} value - caller-supplied limit.
+ * @returns {number} commits per page.
+ */
+function pageSizeOf(value) {
+  if (value === undefined || value === null || value === '') return 200
+  const size = Number(value)
+  if (!Number.isInteger(size) || size < 1 || size > 1000) {
+    throw new ApiError('bad-request', 'limit must be an integer between 1 and 1000')
+  }
+  return size
+}
+
+/**
+ * Validate an author filter: names hold spaces, so only control characters and
+ * a leading option dash are refused. The value rides inside `--author=`, one
+ * argv entry, so git never reads it as an option.
+ * @param {unknown} value - caller-supplied author.
+ * @returns {string} the trimmed name, or '' for no filter.
+ */
+function authorName(value) {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (text === '') return ''
+  if (text.length > 200 || /[\0\r\n]/.test(text) || text.startsWith('-')) {
+    throw new ApiError('bad-request', `author is not usable: ${text}`)
+  }
+  return text
+}
+
+/**
+ * Validate a `--since` day filter as a plain YYYY-MM-DD date.
+ * @param {unknown} value - caller-supplied date.
+ * @returns {string} the date, or '' for no filter.
+ */
+function sinceDate(value) {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (text === '') return ''
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) throw new ApiError('bad-request', `since is not a YYYY-MM-DD date: ${text}`)
+  return text
+}
+
+/**
+ * Every author name on one ref, most commits first: the user filter's options.
+ * @param {string} root - repository root.
+ * @param {string} ref - validated revision.
+ * @param {object} settings - normalized row configuration.
+ * @returns {Promise<string[]>} author names.
+ */
+async function authorsOf(root, ref, settings) {
+  const result = await runGit(root, ['shortlog', '-sn', ref], undefined, settings)
+  if (result.code !== 0) return []
+  const names = []
+  for (const line of result.stdout.split('\n')) {
+    const tab = line.indexOf('\t')
+    if (tab < 0) continue
+    const name = line.slice(tab + 1).trim()
+    if (name !== '' && !names.includes(name)) names.push(name)
+  }
+  return names
+}
+
+/**
+ * One commit's message and changed files: the history view's detail pane.
+ * @param {unknown} cwd - project directory.
+ * @param {unknown} payload - `hash`, any commit-ish.
+ * @param {object} settings - normalized row configuration.
+ * @returns {Promise<object>} metadata, body, parents, and name-status rows.
+ */
+async function showOf(cwd, payload, settings) {
+  const root = await repoRoot(cwd, settings)
+  const name = revName(payload?.hash, 'commit')
+  const verified = await runGit(root, ['rev-parse', '--verify', '--quiet', `${name}^{commit}`], undefined, settings)
+  if (verified.code !== 0) throw new ApiError('unknown-revision', `${name} does not resolve to a commit`, 404)
+  const full = verified.stdout.trim()
+  const meta = (await mustGit(
+    root, ['log', '-1', '--date=short', '--pretty=%h%x00%an%x00%ad%x00%s%x00%b%x00%P', full],
+    undefined, settings, 'git-failed',
+  )).stdout
+  const [hash, author, date, subject, body, parentLine] = meta.split('\0')
+  const parents = (parentLine ?? '').trim().split(/\s+/).filter(part => part !== '')
+  // A merge is shown against its first parent, the way an IDE log does; a root
+  // commit lists its whole tree as additions.
+  const files = parents.length > 0
+    ? parseNameStatusZ((await mustGit(
+      root, ['diff', '--name-status', '-z', `${full}^`, full], { timeoutMs: 60_000 }, settings, 'git-failed',
+    )).stdout)
+    : parseNameStatusZ((await mustGit(
+      root, ['diff-tree', '--root', '--no-commit-id', '--name-status', '-r', '-z', full], { timeoutMs: 60_000 }, settings, 'git-failed',
+    )).stdout)
+  return { hash, author, date, subject, body: (body ?? '').trim(), parents, files }
 }
 
 /**

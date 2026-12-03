@@ -53,10 +53,10 @@ function loadHelpers() {
   const React = { Fragment: 'Fragment' }
   const names = [
     'statusLabel', 'statusCode', 'splitFiles', 'buildTree', 'pathParts', 'emptyState', 'PanelIcon', 'Chevron',
-    'renderPreview', 'renderLines', 'hasWorkingTreeContent', 'renderBody', 'GitCommitSettingsCard',
+    'renderPreview', 'renderLines', 'hasWorkingTreeContent', 'renderBody', 'renderHistory', 'graphRows', 'graphCell', 'GitCommitSettingsCard',
     'diffText', 'changeBlocks', 'renderBridge',
-    'BranchIcon', 'PullIcon', 'PushIcon', 'RemoteIcon', 'TagIcon', 'PlusIcon', 'MinusIcon',
-    'matchesQuery', 'filterBranches', 'syncActions', 'branchActions', 'findBranch', 'submenuPlacement',
+    'BranchIcon', 'PullIcon', 'PushIcon', 'RemoteIcon', 'HistoryIcon', 'TagIcon', 'PlusIcon', 'MinusIcon',
+    'matchesQuery', 'sinceForPreset', 'filterBranches', 'syncActions', 'branchActions', 'findBranch', 'submenuPlacement',
     'renderBranchSubmenu',
     'renderBranchPopup', 'diffRemotes',
     'renderBranchDialog',
@@ -526,26 +526,44 @@ const popup = ui.renderBranchPopup({
   onQuery: value => popupCalls.push(['query', value]),
   onToggle: key => popupCalls.push(['toggle', key]),
   onAction: (action, branch) => popupCalls.push([action.id, branch === null ? null : branch.name]),
+  collapsedRemotes: new Set(),
+  onToggleRemote: remote => popupCalls.push(['remote', remote]),
 })
 assert.equal(popup.props.role, 'dialog', 'the popup is a dialog of its own')
 assert.equal(elements(popup, 'input').length, 1, 'and opens with its search box')
 const groupTitles = elements(popup, 'div').filter(node => node.props.className === 'dshgc-branch-title').map(node => node.children[0])
 assert.deepEqual(groupTitles, ['branch.local', 'branch.remote', 'branch.tags'])
 const branchRows = elements(popup, 'button').filter(node => node.props.className?.startsWith('dshgc-branch-row'))
-assert.equal(branchRows.length, 4, 'two local, one remote, one tag')
+assert.equal(branchRows.length, 5, 'two local, a remote folder + its leaf, one tag')
 assert.ok(branchRows.some(node => node.props.className === 'dshgc-branch-row dshgc-branch-row-on'), 'the current branch is marked')
 // IDEA keeps the list clean and hangs the row's operations in a second menu.
 assert.equal(elements(popup, 'button').filter(node => node.props.className?.includes('dshgc-branch-op') && !node.props.className.includes('dshgc-branch-command')).length, 0, 'no operation is folded into the list')
-assert.equal(branchRows.find(node => node.props['aria-expanded'] === true).props.className, 'dshgc-branch-row dshgc-branch-row-open', 'the active row stays marked out')
-assert.equal(elements(popup, 'button').filter(node => node.props['aria-expanded'] === true).length, 1)
+assert.equal(branchRows.find(node => node.props['aria-expanded'] === true && !node.props.className.includes('dshgc-branch-remote-head')).props.className, 'dshgc-branch-row dshgc-branch-row-open', 'the active row stays marked out')
+assert.equal(elements(popup, 'button').filter(node => node.props['aria-expanded'] === true && !node.props.className.includes('dshgc-branch-remote-head')).length, 1)
+// Remote branches nest under a foldable remote-name folder, IDEA-style.
+const remoteHead = branchRows.find(node => node.props.className.includes('dshgc-branch-remote-head'))
+assert.ok(remoteHead, 'the remote group leads with a folder row')
+assert.equal(remoteHead.children[2].children[0], 'origin', 'the folder is named by the remote')
+assert.equal(remoteHead.children[3].children[0], '1', 'and counts its branches')
+const remoteLeaf = branchRows.find(node => node.props.className.includes('dshgc-branch-row-nested'))
+assert.equal(remoteLeaf.children[1].children[0], 'develop', 'the leaf shows only the branch part')
+remoteHead.props.onClick()
+assert.deepEqual(popupCalls[0], ['remote', 'origin'], 'the folder folds its branches')
+const foldedPopup = ui.renderBranchPopup({
+  t, data: branchTable, loading: false, query: '', expanded: '', busy: false,
+  onQuery: () => {}, onToggle: () => {}, onAction: () => {},
+  collapsedRemotes: new Set(['origin']), onToggleRemote: () => {},
+})
+assert.equal(elements(foldedPopup, 'button').filter(node => node.props.className?.includes('dshgc-branch-row-nested')).length, 0, 'a folded remote hides its leaves')
+assert.ok(elements(foldedPopup, 'button').some(node => node.props.className?.includes('dshgc-branch-remote-head')), 'but keeps the folder row')
 branchRows[0].props.onClick()
-assert.deepEqual(popupCalls[0], ['toggle', 'local:main'], 'a row takes over the submenu')
-branchRows[2].props.onMouseEnter()
-assert.deepEqual(popupCalls[1], ['toggle', 'remote:origin/develop'], 'hovering is enough to reach a row')
+assert.deepEqual(popupCalls[1], ['toggle', 'local:main'], 'a row takes over the submenu')
+branchRows[3].props.onMouseEnter()
+assert.deepEqual(popupCalls[2], ['toggle', 'remote:origin/develop'], 'hovering is enough to reach a row')
 elements(popup, 'button')
   .find(node => node.props.className === 'dshgc-branch-op dshgc-branch-command' && node.children[0] === 'sync.push')
   .props.onClick()
-assert.deepEqual(popupCalls[2], ['push', null], 'a command row carries no branch')
+assert.deepEqual(popupCalls[3], ['push', null], 'a command row carries no branch')
 
 // The submenu is the second level of the same popup, driven by the active key.
 const submenuCalls = []
@@ -583,9 +601,14 @@ assert.deepEqual(
   'a roomy panel hangs the menu to the right of the list',
 )
 assert.deepEqual(
-  ui.submenuPlacement({ ...panel, right: 400, width: 400 }, { ...list, right: 372, width: 358 }, { left: 14, top: 100, right: 372, bottom: 124 }, { width: 240, height: 180 }),
-  { left: 126, top: 100 },
-  'a narrow one lets it cover the list instead of the panel edge',
+  ui.submenuPlacement({ ...panel, right: 700, width: 700 }, { ...list, left: 300, right: 660, width: 360 }, { left: 300, top: 100, right: 660, bottom: 124 }, { width: 240, height: 180 }),
+  { left: 54, top: 100 },
+  'with no room on the right it flips to the left of the list',
+)
+assert.deepEqual(
+  ui.submenuPlacement({ ...panel, right: 400, width: 400, bottom: 800, height: 800 }, { ...list, right: 372, width: 358 }, { left: 14, top: 100, right: 372, bottom: 124 }, { width: 240, height: 180 }),
+  { left: 14, top: 490 },
+  'with no room on either side it hangs below the list, not over the rows',
 )
 assert.deepEqual(
   ui.submenuPlacement(panel, list, { left: 14, top: 450, right: 474, bottom: 474 }, { width: 240, height: 180 }),
@@ -599,6 +622,38 @@ const emptyPopup = ui.renderBranchPopup({
   onQuery: () => {}, onToggle: () => {}, onAction: () => {},
 })
 assert.ok(JSON.stringify(emptyPopup).includes('branch.empty'), 'no match is stated plainly')
+
+// ---- history branch filter: the same popup in pick mode ----
+const pickCalls = []
+const pickPopup = ui.renderBranchPopup({
+  t, data: branchTable, loading: false, query: '', picked: 'feature',
+  onQuery: () => {}, onPick: value => pickCalls.push(value),
+  collapsedRemotes: new Set(), onToggleRemote: () => {},
+})
+assert.ok(pickPopup.props.className.includes('dshgc-branch-pop-filter'), 'the filter popup hangs under the toolbar, not the header')
+assert.equal(pickPopup.props['aria-label'], 'history.branch')
+const pickRows = elements(pickPopup, 'button').filter(node => node.props.className?.startsWith('dshgc-branch-row'))
+assert.equal(pickRows.length, 5, 'head row, two local, a remote folder + its leaf; no tags')
+assert.equal(pickRows[0].children[1].children[0], 'history.branchAll', 'the current branch is one choosable row')
+assert.equal(elements(pickPopup, 'button').filter(node => node.props.className?.includes('dshgc-branch-command')).length, 0, 'pick mode runs no operations')
+const pickedRow = pickRows.find(node => node.children[1].children[0] === 'feature')
+assert.equal(pickedRow.props['aria-pressed'], true, 'the picked ref says so')
+assert.ok(pickedRow.props.className.includes('dshgc-branch-row-on'))
+assert.ok(pickedRow.children.some(child => child.children?.[0] === '✓'), 'and carries a check')
+pickedRow.props.onClick()
+assert.deepEqual(pickCalls, [''], 'clicking the picked row clears the filter back to every branch')
+pickRows[0].props.onClick()
+assert.deepEqual(pickCalls, ['', 'HEAD'], 'the head row picks the current branch')
+const unselectedPopup = ui.renderBranchPopup({
+  t, data: branchTable, loading: false, query: '', picked: '',
+  onQuery: () => {}, onPick: () => {}, collapsedRemotes: new Set(), onToggleRemote: () => {},
+})
+assert.equal(elements(unselectedPopup, 'button').filter(node => node.props['aria-pressed'] === true).length, 0, 'unselected checks nothing')
+const pickFiltered = ui.renderBranchPopup({
+  t, data: branchTable, loading: false, query: 'dev', picked: '',
+  onQuery: () => {}, onPick: () => {}, collapsedRemotes: new Set(), onToggleRemote: () => {},
+})
+assert.equal(elements(pickFiltered, 'button').filter(node => node.props.className?.startsWith('dshgc-branch-row')).length, 2, 'the search narrows branches and hides the head row')
 
 // The remote table turns into git calls in a safe order.
 const original = [{ name: 'origin', url: 'https://a/one' }, { name: 'old', url: 'https://a/two' }]
@@ -791,6 +846,158 @@ const captioned = ui.renderOpProgress({ busy: true, label: '抓取', cancelable:
 assert.equal(captioned.children[0].children[0], 'op.running/抓取')
 assert.equal(ui.renderOpProgress({ busy: true, label: '', cancelable: false, t }).children[0].children[0], 'op.runningPlain',
   'a call that carries no label, like saving a remote, still gets a caption')
+
+// ---- history view: commit list, commit detail, read-only file diff ----
+const historyCommits = [
+  { hash: 'aaa1111', author: 'Test', date: '2026-12-01', subject: 'second commit' },
+  { hash: 'bbb2222', author: 'Test', date: '2026-11-30', subject: 'root commit' },
+]
+const historyDetail = {
+  loading: false,
+  hash: 'aaa1111',
+  data: {
+    hash: 'aaa1111', author: 'Test', date: '2026-12-01', subject: 'second commit', body: 'the body line',
+    parents: ['bbb2222'],
+    files: [
+      { status: 'M', path: 'src/app.ts', origPath: null },
+      { status: 'A', path: 'docs/new.md', origPath: null },
+      { status: 'D', path: 'gone.txt', origPath: null },
+      { status: 'R', path: 'renamed.txt', origPath: 'old.txt' },
+    ],
+  },
+}
+const moreCalls = []
+const commitCalls = []
+const fileCalls = []
+const backCalls = []
+const historyView = {
+  ...baseView,
+  historyOpen: true,
+  history: { loading: false, loadingMore: false, error: '', commits: historyCommits, hasMore: true },
+  historyHash: 'aaa1111',
+  commitDetail: historyDetail,
+  preview: null,
+  openCommit: hash => commitCalls.push(hash),
+  openCommitFile: (hash, file) => fileCalls.push([hash, file.path]),
+  closeCommitFile: () => backCalls.push('back'),
+  loadHistory: skip => moreCalls.push(skip),
+}
+const historyTree = ui.renderHistory(historyView)
+const historySplit = elements(historyTree, 'div').filter(node => node.props.className === 'dshgc-split')
+assert.equal(historySplit.length, 1, 'the history keeps the split layout')
+assert.deepEqual(historySplit[0].children.map(node => node.props.className.split(' ')[0]),
+  ['dshgc-listcol', 'dshgc-splitter', 'dshgc-previewcol'])
+
+// One row per commit, newest first; the selected one says so.
+const historyRows = elements(historyTree, 'div').filter(node => String(node.props.className).includes('dshgc-history-row'))
+assert.equal(historyRows.length, 2)
+assert.equal(historyRows[0].props['aria-pressed'], true)
+assert.equal(historyRows[1].props['aria-pressed'], false)
+assert.equal(historyRows[0].children[0].type, 'svg', 'the row leads with the branch graph')
+assert.equal(historyRows[0].children[1].children[0], 'aaa1111', 'then the hash')
+assert.equal(historyRows[0].children[2].children[0], 'second commit')
+historyRows[1].props.onClick()
+assert.deepEqual(commitCalls, ['bbb2222'], 'clicking a row opens that commit')
+historyRows[1].props.onKeyDown({ key: 'Enter', preventDefault: () => {} })
+assert.deepEqual(commitCalls, ['bbb2222', 'bbb2222'], 'the keyboard opens it too')
+
+// A next page is offered while the host says there is more.
+const moreButton = elements(historyTree, 'button').find(node => node.props.className === 'dshgc-retry dshgc-history-more')
+assert.ok(moreButton, 'hasMore offers a load-more button')
+moreButton.props.onClick()
+assert.deepEqual(moreCalls, [2], 'the next page skips what the list already holds')
+const noMore = ui.renderHistory({ ...historyView, history: { ...historyView.history, hasMore: false } })
+assert.equal(elements(noMore, 'button').find(node => node.props.className === 'dshgc-retry dshgc-history-more'), undefined)
+
+// The detail pane names the commit, its body, and its files.
+const detailSubject = elements(historyTree, 'div').find(node => node.props.className === 'dshgc-commitdetail-subject')
+assert.equal(detailSubject.children[0], 'second commit')
+const detailBody = elements(historyTree, 'pre').find(node => node.props.className === 'dshgc-commitdetail-body')
+assert.equal(detailBody.children[0], 'the body line')
+const fileButtons = elements(historyTree, 'button').filter(node => node.props.className === 'dshgc-commitfile')
+assert.equal(fileButtons.length, 4)
+assert.deepEqual(fileButtons.map(button => button.children[0].children[0]), ['M', 'A', 'D', 'R'], 'name-status letters become the usual glyphs')
+fileButtons[3].props.onClick()
+assert.deepEqual(fileCalls, [['aaa1111', 'renamed.txt']], 'a file opens inside its own commit')
+assert.equal(fileButtons[3].props.title, 'old.txt → renamed.txt', 'a rename names both paths')
+
+// An empty repository and an unselected list read as hints, not errors.
+const emptyHistory = ui.renderHistory({ ...historyView, history: { loading: false, error: '', commits: [], hasMore: false }, commitDetail: null })
+assert.ok(elements(emptyHistory, 'div').some(node => node.children[0] === 'history.empty'))
+assert.ok(elements(emptyHistory, 'div').some(node => node.children[0] === 'history.hint'))
+
+// The history stays reachable with a clean working tree: renderBody routes to
+// it before the clean empty state.
+const cleanHistory = ui.renderBody({
+  ...historyView,
+  files: [],
+  data: { repo: { root: '/repo', branch: 'main' }, files: [] },
+})
+assert.ok(elements(cleanHistory, 'div').some(node => String(node.props.className).includes('dshgc-history-row')),
+  'a clean tree still shows the history')
+assert.equal(elements(cleanHistory, 'div').some(node => node.children[0] === 'empty.clean.title'), false)
+
+// A clicked file replaces the detail with the read-only diff and a way back.
+const commitPreview = { ...trackedPreview, readOnly: true, rev: 'aaa1111', oldRef: 'bbb2222', extraLines: 0 }
+const fileDiff = ui.renderHistory({ ...historyView, preview: commitPreview })
+const backButton = elements(fileDiff, 'button').find(node => node.props.className === 'dshgc-history-back')
+assert.ok(backButton, 'the file diff offers a way back to the commit')
+backButton.props.onClick()
+assert.deepEqual(backCalls, ['back'])
+const lockedBody = elements(fileDiff, 'div').find(node => node.props.className === 'dshgc-editbody')
+assert.equal(lockedBody.props.contentEditable, false, 'a historical pane cannot be typed into')
+const historyHeads = elements(fileDiff, 'div').filter(node => node.props.className === 'dshgc-pane-head')
+assert.deepEqual(historyHeads.map(head => head.children[0].children[0]), ['preview.old', 'history.version'])
+assert.deepEqual(historyHeads.map(head => head.children[1].children[0]), ['bbb2222', 'aaa1111'],
+  'the panes name the parent and the commit, not HEAD and the working tree')
+// A root commit has no parent: the left pane says so instead of naming one.
+const rootDiff = ui.renderHistory({ ...historyView, preview: { ...commitPreview, oldRef: null } })
+const rootHeads = elements(rootDiff, 'div').filter(node => node.props.className === 'dshgc-pane-head')
+assert.equal(rootHeads[0].children[1].children[0], 'history.root')
+// The working-tree preview keeps its editable body and HEAD labels.
+const workingTree = ui.renderPreview({
+  preview: trackedPreview, t, splitRatio: 0.5,
+  diffBoxRef: { current: null }, leftPaneRef: { current: null }, rightPaneRef: { current: null },
+  startSplitDrag: () => {}, syncPaneScroll: () => {}, saveState: 'idle',
+  editBodyRef: { current: null }, editGutterRef: { current: null }, onEditInput: () => {},
+})
+assert.equal(elements(workingTree, 'div').find(node => node.props.className === 'dshgc-editbody').props.contentEditable, 'plaintext-only')
+
+// ---- branch graph: a merge diamond lays out into two lanes ----
+const dag = [
+  { hash: 'mmm', parents: ['aaa', 'bbb'] },
+  { hash: 'aaa', parents: ['ccc'] },
+  { hash: 'bbb', parents: ['ccc'] },
+  { hash: 'ccc', parents: [] },
+]
+const graph = ui.graphRows(dag)
+assert.equal(graph.width, 2, 'the merge opens a second lane')
+assert.deepEqual(graph.rows[0].branchOut, [1], 'the merge branches out to the second parent lane')
+assert.equal(graph.rows[0].top, false, 'the newest commit has no line from above')
+assert.equal(graph.rows[0].bottom, true)
+assert.deepEqual(graph.rows[1].pass, [1], 'the other lane passes straight through')
+assert.equal(graph.rows[1].lane, 0)
+assert.equal(graph.rows[2].lane, 1, 'the second parent sits on its own lane')
+assert.deepEqual(graph.rows[3].mergeIn, [1], 'both lanes merge into the shared root')
+assert.equal(graph.rows[3].bottom, false, 'the root has no line below')
+// A linear history stays one lane wide.
+const linear = ui.graphRows([{ hash: 'a', parents: ['b'] }, { hash: 'b', parents: ['c'] }, { hash: 'c', parents: [] }])
+assert.equal(linear.width, 1)
+assert.ok(linear.rows.every(row => row.lane === 0))
+// The cell draws the dot plus the connectors the geometry names.
+const cell = ui.graphCell(graph.rows[0], graph.width * 12 + 14, false)
+assert.equal(cell.type, 'svg')
+assert.equal(cell.props.width, 38)
+assert.equal(elements(cell, 'circle').length, 1, 'every commit row carries a dot')
+assert.equal(elements(cell, 'path').length, 1, 'the branch-out curve is drawn')
+const mergeCell = ui.graphCell(graph.rows[3], 38, true)
+assert.equal(elements(mergeCell, 'path').length, 1, 'the merge-in curve is drawn')
+assert.equal(elements(mergeCell, 'circle')[0].props.r, 4, 'the selected commit dot is larger')
+// Date presets become plain days; no preset means no filter.
+assert.equal(ui.sinceForPreset(''), '')
+assert.match(ui.sinceForPreset('today'), /^\d{4}-\d{2}-\d{2}$/)
+assert.match(ui.sinceForPreset('7'), /^\d{4}-\d{2}-\d{2}$/)
+assert.notEqual(ui.sinceForPreset('7'), ui.sinceForPreset('30'))
 
 // Every label the view asks for has to exist in both dictionaries, or an
 // English panel would fall back to Chinese text (or to the raw key).

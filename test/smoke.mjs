@@ -601,6 +601,11 @@ console.log('SMOKE6 OK')
   const added = await api3('remote', { cwd: work, action: 'add', name: 'peer', url: seed })
   assert.ok(added.remotes.some(row => row.name === 'peer'))
   assert.ok((await api3('branches', { cwd: work })).remote.some(branch => branch.name === 'peer/main'))
+  // The remote HEAD pointer (refname:short collapses it to the bare remote
+  // name) must not appear as a checkout-able branch.
+  run(work, ['remote', 'set-head', 'origin', '-a'])
+  assert.ok((await api3('branches', { cwd: work })).remote.every(branch => branch.name.includes('/')),
+    'the remote HEAD pointer is not listed as a branch')
   const repointed = await api3('remote', { cwd: work, action: 'set-url', name: 'peer', url: remote })
   assert.equal(repointed.remotes.find(row => row.name === 'peer').url, remote)
   const renamedRemote = await api3('remote', { cwd: work, action: 'rename', name: 'peer', newName: 'peer2' })
@@ -685,3 +690,222 @@ console.log('SMOKE7 OK')
   server8.close()
 }
 console.log('SMOKE8 OK')
+
+// Ninth scenario: the history view. `log` pages through the branch's commits,
+// `show` answers one commit's message and files, and `preview` with a `rev`
+// renders that commit's own change, read-only.
+{
+  const dir9 = await mkdtemp(join(tmpdir(), 'dshgc-history-'))
+  const run9 = args => execFileSync('git', args, { cwd: dir9, encoding: 'utf8' })
+  run9(['init', '-q', '-b', 'main'])
+  run9(['config', 'user.email', 'test@example.com'])
+  run9(['config', 'user.name', 'Test'])
+
+  const server9 = createServer((req, res) => { void route.handler(req, res) })
+  await new Promise(resolve => server9.listen(0, '127.0.0.1', resolve))
+  const origin9 = `http://127.0.0.1:${String(server9.address().port)}`
+  /**
+   * Call one method and require success.
+   * @param {string} method - route suffix.
+   * @param {object} payload - JSON body.
+   * @returns {Promise<object>} the data envelope.
+   */
+  const api9 = async (method, payload) => {
+    const response = await fetch(`${origin9}/dsh-git-commit/api/${method}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    })
+    const body = await response.json()
+    assert.equal(body.ok, true, `${method}: ${JSON.stringify(body)}`)
+    return body.data
+  }
+  /**
+   * Call one method and require the failure envelope.
+   * @param {string} method - route suffix.
+   * @param {object} payload - JSON body.
+   * @returns {Promise<{ status: number, code: string, message: string }>} the error.
+   */
+  const fails9 = async (method, payload) => {
+    const response = await fetch(`${origin9}/dsh-git-commit/api/${method}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    })
+    const body = await response.json()
+    assert.notEqual(body.ok, true, `${method} was expected to fail`)
+    return { status: response.status, ...body.error }
+  }
+  const shortHead = () => run9(['rev-parse', '--short', 'HEAD']).trim()
+
+  // An unborn HEAD has no history yet: an empty page, not an error.
+  assert.deepEqual(await api9('log', { cwd: dir9 }), { commits: [], hasMore: false, skip: 0, authors: [] })
+
+  // Root commit: two files and a message body.
+  await writeFile(join(dir9, 'a.txt'), 'one\ntwo\n')
+  await writeFile(join(dir9, 'b.txt'), 'bee\n')
+  run9(['add', '-A'])
+  run9(['commit', '-qm', 'root commit', '-m', 'the body line'])
+  const rootHash = shortHead()
+
+  // Second commit: modify a, delete b, add c.
+  await writeFile(join(dir9, 'a.txt'), 'one\nTWO\nthree\n')
+  await rm(join(dir9, 'b.txt'))
+  await writeFile(join(dir9, 'c.txt'), 'new\n')
+  run9(['add', '-A'])
+  run9(['commit', '-qm', 'second commit'])
+  const secondHash = shortHead()
+
+  // The list is newest first and names author, date, subject.
+  const page = await api9('log', { cwd: dir9 })
+  assert.equal(page.commits.length, 2)
+  assert.equal(page.hasMore, false)
+  assert.equal(page.commits[0].hash, secondHash)
+  assert.equal(page.commits[0].subject, 'second commit')
+  assert.equal(page.commits[0].author, 'Test')
+  assert.match(page.commits[0].date, /^\d{4}-\d{2}-\d{2}$/)
+  assert.equal(page.commits[1].hash, rootHash)
+
+  // Root detail: every file added, the body kept, no parents.
+  const rootShow = await api9('show', { cwd: dir9, hash: rootHash })
+  assert.equal(rootShow.subject, 'root commit')
+  assert.equal(rootShow.body, 'the body line')
+  assert.deepEqual(rootShow.parents, [])
+  assert.deepEqual(rootShow.files.map(file => `${file.status}:${file.path}`).sort(), ['A:a.txt', 'A:b.txt'])
+
+  // Second detail: one modification, one deletion, one addition.
+  const secondShow = await api9('show', { cwd: dir9, hash: secondHash })
+  assert.deepEqual(secondShow.files.map(file => `${file.status}:${file.path}`).sort(), ['A:c.txt', 'D:b.txt', 'M:a.txt'])
+  assert.equal(secondShow.parents.length, 1)
+
+  // A revision preview is the commit's own change, labelled and read-only.
+  const revPreview = await api9('preview', { cwd: dir9, path: 'a.txt', rev: secondHash })
+  assert.equal(revPreview.readOnly, true)
+  assert.equal(revPreview.rev, secondHash)
+  assert.equal(revPreview.oldRef, rootHash)
+  assert.equal(revPreview.untracked, false)
+  const revMod = revPreview.rows.find(row => row.type === 'mod')
+  assert.equal(revMod.oldText, 'two')
+  assert.equal(revMod.newText, 'TWO')
+  assert.ok(revPreview.rows.some(row => row.type === 'add' && row.newText === 'three'))
+  // The working tree is not part of it: editing the file leaves the commit's
+  // preview untouched, while the plain preview follows the working tree.
+  await writeFile(join(dir9, 'a.txt'), 'totally different\n')
+  const againPreview = await api9('preview', { cwd: dir9, path: 'a.txt', rev: secondHash })
+  assert.deepEqual(againPreview.rows, revPreview.rows)
+  const workPreview = await api9('preview', { cwd: dir9, path: 'a.txt' })
+  assert.notEqual(workPreview.readOnly, true)
+  assert.ok(workPreview.rows.some(row => row.type === 'del' && row.oldText === 'one'))
+  // Put the committed text back so the later branch checkout starts clean.
+  await writeFile(join(dir9, 'a.txt'), 'one\nTWO\nthree\n')
+
+  // Root commit preview: everything added, no parent to name.
+  const rootPreview = await api9('preview', { cwd: dir9, path: 'b.txt', rev: rootHash })
+  assert.equal(rootPreview.readOnly, true)
+  assert.equal(rootPreview.oldRef, null)
+  assert.deepEqual(rootPreview.rows.filter(row => row.type === 'add').map(row => row.newText), ['bee'])
+
+  // The commit that deleted b shows only removals for it.
+  const deletedPreview = await api9('preview', { cwd: dir9, path: 'b.txt', rev: secondHash })
+  assert.ok(deletedPreview.rows.some(row => row.type === 'del' && row.oldText === 'bee'))
+  assert.equal(deletedPreview.rows.some(row => row.type === 'add' || row.type === 'ctx' || row.type === 'mod'), false)
+
+  // A rename keeps its source, and the preview accepts both paths.
+  run9(['mv', 'c.txt', 'renamed.txt'])
+  run9(['commit', '-qm', 'rename c'])
+  const renameHash = shortHead()
+  const renameShow = await api9('show', { cwd: dir9, hash: renameHash })
+  const renameEntry = renameShow.files.find(file => file.status === 'R')
+  assert.equal(renameEntry.path, 'renamed.txt')
+  assert.equal(renameEntry.origPath, 'c.txt')
+  const renamePreview = await api9('preview', { cwd: dir9, path: 'renamed.txt', origPath: 'c.txt', rev: renameHash })
+  assert.equal(renamePreview.readOnly, true)
+
+  // Pagination: 55 more commits make 58; an explicit limit of 50 pages through
+  // them, and skip hands over the rest without overlap.
+  for (let index = 0; index < 55; index += 1) {
+    run9(['commit', '-q', '--allow-empty', '-m', `bulk ${index}`])
+  }
+  const firstPage = await api9('log', { cwd: dir9, limit: 50 })
+  assert.equal(firstPage.commits.length, 50)
+  assert.equal(firstPage.hasMore, true)
+  assert.equal(firstPage.commits[0].subject, 'bulk 54')
+  const secondPage = await api9('log', { cwd: dir9, skip: 50, limit: 50 })
+  assert.equal(secondPage.skip, 50)
+  assert.equal(secondPage.commits.length, 8)
+  assert.equal(secondPage.hasMore, false)
+  assert.equal(secondPage.commits[secondPage.commits.length - 1].subject, 'root commit')
+  const firstHashes = new Set(firstPage.commits.map(commit => commit.hash))
+  assert.ok(secondPage.commits.every(commit => !firstHashes.has(commit.hash)), 'pages do not overlap')
+  // The default page is 200: all 58 fit on one screen, nothing more promised.
+  const defaultPage = await api9('log', { cwd: dir9 })
+  assert.equal(defaultPage.commits.length, 58)
+  assert.equal(defaultPage.hasMore, false)
+  assert.equal((await fails9('log', { cwd: dir9, limit: 0 })).code, 'bad-request')
+  assert.equal((await fails9('log', { cwd: dir9, limit: 1001 })).code, 'bad-request')
+  assert.equal((await fails9('log', { cwd: dir9, limit: 'x' })).code, 'bad-request')
+
+  // A merge is shown against its first parent, the way an IDE log does.
+  run9(['checkout', '-q', '-b', 'side', rootHash])
+  await writeFile(join(dir9, 'side.txt'), 'side\n')
+  run9(['add', '-A'])
+  run9(['commit', '-qm', 'side work'])
+  run9(['checkout', '-q', 'main'])
+  run9(['merge', '-q', '--no-ff', 'side', '-m', 'merge side'])
+  const mergeHash = shortHead()
+  const mergeShow = await api9('show', { cwd: dir9, hash: mergeHash })
+  assert.equal(mergeShow.parents.length, 2)
+  assert.deepEqual(mergeShow.files.map(file => file.path), ['side.txt'])
+
+  // The graph needs parents: the root has none, the second points at the root,
+  // and the merge carries two. (Read them from `show`, not from a log page:
+  // same-second commit dates make page tails order-unstable.)
+  assert.deepEqual(rootShow.parents, [])
+  assert.equal(secondShow.parents.length, 1)
+  assert.ok(secondShow.parents[0].startsWith(rootHash), 'the second commit points at the root')
+  const graphPage = await api9('log', { cwd: dir9 })
+  const mergeRow = graphPage.commits.find(commit => commit.subject === 'merge side')
+  assert.equal(mergeRow.parents.length, 2, 'log rows carry parents for the graph')
+  assert.ok(mergeShow.parents.every((full, index) => full.startsWith(mergeRow.parents[index])),
+    'abbreviated log parents match the full ones')
+  // The user filter lists every author on the ref.
+  assert.ok(Array.isArray(graphPage.authors) && graphPage.authors.includes('Test'))
+
+  // An omitted ref is the filter's unselected state: every branch. An unmerged
+  // side commit shows by default, while an explicit HEAD stays on main.
+  run9(['checkout', '-q', '-b', 'solo', rootHash])
+  await writeFile(join(dir9, 'solo.txt'), 'solo\n')
+  run9(['add', '-A'])
+  run9(['commit', '-qm', 'solo work'])
+  run9(['checkout', '-q', 'main'])
+  assert.deepEqual((await api9('log', { cwd: dir9, path: 'solo.txt' })).commits.map(commit => commit.subject), ['solo work'])
+  assert.deepEqual((await api9('log', { cwd: dir9, ref: 'HEAD', path: 'solo.txt' })).commits, [])
+
+  // Author filter: a matching name keeps commits, a stranger empties the page.
+  const byAuthor = await api9('log', { cwd: dir9, author: 'Test' })
+  assert.ok(byAuthor.commits.length > 0)
+  assert.ok(byAuthor.commits.every(commit => commit.author === 'Test'))
+  assert.deepEqual((await api9('log', { cwd: dir9, author: 'nobody-here' })).commits, [])
+  assert.equal((await fails9('log', { cwd: dir9, author: '--all' })).code, 'bad-request')
+
+  // Path filter: only commits that touched the path survive.
+  const byPath = await api9('log', { cwd: dir9, path: 'a.txt' })
+  const pathSubjects = byPath.commits.map(commit => commit.subject)
+  assert.ok(pathSubjects.includes('root commit') && pathSubjects.includes('second commit'))
+  assert.equal(pathSubjects.includes('bulk 0'), false)
+  assert.equal((await fails9('log', { cwd: dir9, path: '../escape' })).code, 'bad-path')
+
+  // Date filter: a future day empties the page, an old day keeps everything.
+  // (git's date parser overflows on far-future years, so use tomorrow.)
+  const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
+  assert.deepEqual((await api9('log', { cwd: dir9, since: tomorrow })).commits, [])
+  assert.ok((await api9('log', { cwd: dir9, since: '2000-01-01' })).commits.length > 0)
+  assert.equal((await fails9('log', { cwd: dir9, since: 'not-a-date' })).code, 'bad-request')
+
+  // Names git would read as options, or that resolve to nothing.
+  assert.equal((await fails9('show', { cwd: dir9 })).code, 'bad-request')
+  assert.equal((await fails9('show', { cwd: dir9, hash: 'no-such' })).code, 'unknown-revision')
+  assert.equal((await fails9('log', { cwd: dir9, ref: 'no-such-branch' })).code, 'unknown-revision')
+  assert.equal((await fails9('log', { cwd: dir9, ref: '--all' })).code, 'bad-ref')
+  assert.equal((await fails9('preview', { cwd: dir9, path: 'a.txt', rev: 'no-such' })).code, 'unknown-revision')
+
+  await rm(dir9, { recursive: true, force: true })
+  server9.close()
+}
+console.log('SMOKE9 OK')

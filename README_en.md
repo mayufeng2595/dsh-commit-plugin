@@ -19,15 +19,24 @@ It also exposes an optional `git_commit` agent tool. The agent's permission is d
 configuration: `forbid`, `confirm` (default), or `allow`.
 
 The panel is laid out like the IDE commit view: the header row carries **项目 / Project**, the
-branch pill and the change count; the toolbar row is rollback (discard the selected changes), show
-diff, group by directory, expand/collapse all, panel settings and close, plus direct **update /
-push / remotes** entries; the footer offers **提交 / Commit** and **提交并推送 / Commit and Push**
+branch pill and the change count, with the **commit history** toggle, **panel settings** (a cog) and
+refresh on the right; the toolbar row is rollback (discard the selected changes), show diff, group by
+directory and expand/collapse all, plus direct **update / push / remotes** entries; with history open
+the toolbar swaps to the IDE's log filters (search, branch, user, date, path) plus refresh history and
+hides the working-tree buttons; the footer offers **提交 / Commit** and **提交并推送 / Commit and Push**
 (the push only runs after a successful commit, and creates the upstream the first time there is
 none). Files split into **更改 / Changes** and **未进行版本管理的文件 / Unversioned Files**, and
 inside a group a directory whose only child is another directory collapses into one `src/client`
 row. The branch pill drops the same branch popup the IDE's widget shows: a search box, a row of
 commands, then **本地 / 远程 / 标签** groups, and every branch row carries a second-level menu
-(checkout, new branch, merge, rebase, compare, update, push, tracking, rename, delete).
+(checkout, new branch, merge, rebase, compare, update, push, tracking, rename, delete). The remote
+group nests under foldable per-remote folders (e.g. `origin`), with the individual remote branches
+beneath each folder, matching the IDE's branch tree. Symbolic pointers like `origin/HEAD` are not
+branches and are not listed.
+
+The panel in practice — the file list and the two-pane diff:
+
+![The commit panel: file list and two-pane diff](docs/commit-diff.jpg)
 
 ## Use
 
@@ -72,6 +81,28 @@ commands, then **本地 / 远程 / 标签** groups, and every branch row carries
 12. When a merge or rebase stops on conflicts, the panel says so in a banner under the toolbar and
     offers **继续** / **中止**. Resolving means editing the conflicted files here and committing them
     like any other change.
+13. The clock icon at the right end of the header row opens the **commit history**: the left column lists commits
+    (200 by default, **load more** appends 100 at a time). Clicking a commit shows its message,
+    body and changed files on the right; clicking a file shows that commit's own two-pane diff —
+    read-only, with the panes labelled by the parent's and the commit's short hashes, and **back to
+    the commit** returns to the file list. The commit list carries a branch graph on its left: lanes,
+    dots and merge/fork connectors. The history toolbar is the IDE's filter row — text-or-hash search
+    (over the loaded commits), branch, user, date (today / last 7 / 30 days) and path (applied on Enter
+    or blur). The branch filter is the same popup as the header's **current branch** pill: search box,
+    local / remote groups, foldable remote folders, and a **current branch** row on top. It starts
+    **unselected**, listing commits from every branch; the picked row carries a ✓ and clicking it
+    again clears the selection. Closed, the branch filter wears the same box as the user / date
+    selects (grey placeholder, right arrow) and shows a ✓ while a ref is picked; open, it drops the
+    branch popup. The user / date dropdowns list no "all" entry: their grey placeholder is the
+    unselected state (= all). Each of the
+    five filters (search, branch, user, date, path) grows an **×** beside it while it holds a value,
+    clearing it in one click. Entering the history view always resets the branch filter to unselected.
+    The history stays reachable with a clean working tree, and reloads itself after a
+    successful pull, merge, or similar operation.
+
+The history view in practice — branch graph, log filters and a commit's diff:
+
+![Commit history: branch graph, filters and commit diff](docs/commit-history.jpg)
 
 The panel refreshes on open, on window focus, and every four seconds while it is visible. A file
 written by the agent through `write`, `edit`, `apply_patch`, or `str_replace_editor` in the current
@@ -151,8 +182,8 @@ never runs `git add -A` outside the selected paths.
   and skips React re-rendering, so thousands of rows or diff lines follow the cursor without
   stuttering.
 - The HTTP surface is `POST /dsh-git-commit/api/<status|preview|diff|commit|discover|init|read|
-  write|rollback|config|branches|fetch|pull|push|checkout|branch|merge|rebase|compare|tracking|
-  stash|remotes|remote|cancel>` on DSH's own web server, JSON-only. Every request passes DSH's
+  write|rollback|config|branches|fetch|pull|push|checkout|branch|merge|rebase|compare|log|show|
+  tracking|stash|remotes|remote|cancel>` on DSH's own web server, JSON-only. Every request passes DSH's
   admission check first: the route registers with `auth: 'required'`, so the host's web service
   authenticates it before dispatch, and the plugin additionally calls `ctx.connection`'s
   `requestRejection` (`admit` from 0.2.3 on). On top of that the plugin keeps its own same-origin
@@ -164,11 +195,19 @@ never runs `git add -A` outside the selected paths.
   written with `git credential approve`, and the secret exists only in git's stdin: not in a
   response, not in a log line, not in the repository configuration. Only http(s) remotes take one;
   an ssh URL is rejected as a bad request.
+- The history view: `log` answers 200 commits by default (`limit` 1–1000, `skip` pages, one extra row
+  decides whether a next page exists); an omitted `ref` means `--all` (every branch), pass `HEAD` for the current branch
+  only; `show` answers one commit's subject, body, parents and changed files (a merge is
+  compared against its first parent, a root commit lists its whole tree as additions); `preview` with
+  a `rev` answers that commit's own diff, marked `readOnly`, and the panel never writes it back to
+  the working tree.
 - The `config` route answers the `placement` the Host currently resolves, so a client that cannot
   reach the configuration form still mounts in the right seat.
 - The URL prefix and the browser-side storage keys still read `dsh-git-commit`; they predate the
   name `dsh-commit-plugin`, and renaming them would silently drop saved preferences and per-project
   commit drafts.
+- Every popover and dialog (the settings popover, the branch popup and its submenu, the history
+  branch filter popup, and the modal dialogs) dismisses when the mouse clicks outside it.
 - Non-repository directories and a missing `git` produce empty states, not errors.
 
 ## Limitations
@@ -178,7 +217,7 @@ never runs `git add -A` outside the selected paths.
   token from **管理远程**; ssh remotes stay the local git environment's job, there is no SSH agent UI,
   and git never prompts for a password from inside the plugin — a remote that wants credentials you
   have not stored answers `needsAuth` and the panel points at **管理远程** instead of failing
-  quietly. There is no amend, cherry-pick, or history view.
+  quietly. There is no amend or cherry-pick.
 - Agent `bash` edits are not marked **本会话修改** (only the dedicated file tools are attributed).
 - The panel reflects the working tree relative to `HEAD`. Conflicts are listed and the banner offers
   to continue or abort the open operation, but a conflicted file still has to be edited and checked

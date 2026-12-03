@@ -194,13 +194,14 @@ window.__ModuleLoader__.load({
       'header.files': '{count} 个文件',
       'header.refresh': '刷新改动',
       'toolbar.label': '操作',
+      'toolbar.refreshHistory': '刷新历史',
       'toolbar.rollback': '回滚选中的改动',
       'toolbar.showDiff': '显示所选文件的差异',
       'toolbar.group': '按目录分组',
       'toolbar.expandAll': '展开全部',
       'toolbar.collapseAll': '折叠全部',
       'toolbar.settings': '面板设置',
-      'toolbar.close': '关闭并返回对话',
+
       'settings.title': '面板设置',
       'settings.autoRefresh': '自动刷新（4 秒）',
       'settings.selectByDefault': '打开项目时默认全选',
@@ -359,6 +360,31 @@ window.__ModuleLoader__.load({
       'compare.files': '文件差异',
       'compare.noFiles': '没有文件差异。',
       'compare.loading': '正在比较…',
+      'header.history': '显示提交历史',
+      'history.title': '提交历史',
+      'history.count': '{count} 个提交',
+      'history.loading': '正在读取历史…',
+      'history.empty': '这个仓库还没有提交。',
+      'history.loadMore': '加载更多',
+      'history.loadingMore': '正在加载…',
+      'history.hint': '在左侧选择一个提交，这里会显示它的说明和改动。',
+      'history.detailLoading': '正在读取提交…',
+      'history.files': '改动的文件',
+      'history.noFiles': '这个提交没有文件改动。',
+      'history.back': '返回提交详情',
+      'history.version': '提交版本',
+      'history.root': '初始提交（空）',
+      'history.search': '文本或哈希',
+      'history.branch': '分支',
+      'history.branchAll': '当前分支',
+      'history.branchHint': '未选择分支时列出所有分支的提交；再点已选中的行或选择框旁的 × 可取消选择',
+      'history.user': '用户',
+      'history.date': '日期',
+      'history.clear': '清空',
+      'history.dateToday': '今天',
+      'history.date7': '最近 7 天',
+      'history.date30': '最近 30 天',
+      'history.path': '路径',
       'remote.title': 'Git 远程',
       'remote.name': '名称',
       'remote.newName': '新远程名称',
@@ -395,13 +421,14 @@ window.__ModuleLoader__.load({
       'header.files': '{count} files',
       'header.refresh': 'Refresh changes',
       'toolbar.label': 'Actions',
+      'toolbar.refreshHistory': 'Refresh history',
       'toolbar.rollback': 'Rollback selected changes',
       'toolbar.showDiff': 'Show diff for the selected file',
       'toolbar.group': 'Group by directory',
       'toolbar.expandAll': 'Expand all',
       'toolbar.collapseAll': 'Collapse all',
       'toolbar.settings': 'Panel settings',
-      'toolbar.close': 'Close and return to the conversation',
+
       'settings.title': 'Panel settings',
       'settings.autoRefresh': 'Auto refresh (4s)',
       'settings.selectByDefault': 'Select all files when a project opens',
@@ -560,6 +587,31 @@ window.__ModuleLoader__.load({
       'compare.files': 'File differences',
       'compare.noFiles': 'No file differences.',
       'compare.loading': 'Comparing…',
+      'header.history': 'Show commit history',
+      'history.title': 'Commit history',
+      'history.count': '{count} commit(s)',
+      'history.loading': 'Loading history…',
+      'history.empty': 'This repository has no commits yet.',
+      'history.loadMore': 'Load more',
+      'history.loadingMore': 'Loading…',
+      'history.hint': 'Select a commit on the left to see its message and changes here.',
+      'history.detailLoading': 'Loading commit…',
+      'history.files': 'Changed files',
+      'history.noFiles': 'This commit changes no files.',
+      'history.back': 'Back to the commit',
+      'history.version': 'Commit version',
+      'history.root': 'Root commit (empty)',
+      'history.search': 'Text or hash',
+      'history.branch': 'Branch',
+      'history.branchAll': 'Current branch',
+      'history.branchHint': 'With no branch picked, commits from every branch are listed; click the picked row again or the × beside the box to clear it',
+      'history.user': 'User',
+      'history.date': 'Date',
+      'history.clear': 'Clear',
+      'history.dateToday': 'Today',
+      'history.date7': 'Last 7 days',
+      'history.date30': 'Last 30 days',
+      'history.path': 'Path',
       'remote.title': 'Git Remotes',
       'remote.name': 'Name',
       'remote.newName': 'new remote name',
@@ -1014,6 +1066,8 @@ window.__ModuleLoader__.load({
       const rootRef = useRef(null)
       /** The branch pill and its popup together, for the outside-click close. */
       const branchWrapRef = useRef(null)
+      /** The header settings wrap, for the outside-click close. */
+      const settingsWrapRef = useRef(null)
       /** The branch list, the row the submenu belongs to, and the submenu itself. */
       const branchPopRef = useRef(null)
       const branchRowRef = useRef(null)
@@ -1056,8 +1110,35 @@ window.__ModuleLoader__.load({
       const [branchQuery, setBranchQuery] = useState('')
       /** The one branch row whose action list is unfolded, `kind:name`. */
       const [branchExpanded, setBranchExpanded] = useState('')
+      /** Remote names whose branch folder is folded in the branch popup. */
+      const [collapsedRemotes, setCollapsedRemotes] = useState(() => new Set())
       /** The open popup dialog: prompt, confirm, compare, or remotes. */
       const [dialog, setDialog] = useState(null)
+      /** Whether the body shows the commit history instead of the working tree. */
+      const [historyOpen, setHistoryOpen] = useState(false)
+      const historyOpenRef = useRef(false)
+      /** The commit list: { loading, loadingMore, error, commits, hasMore }, or null. */
+      const [history, setHistory] = useState(null)
+      /** The selected commit's short hash, and its detail payload. */
+      const [historyHash, setHistoryHash] = useState('')
+      const [commitDetail, setCommitDetail] = useState(null)
+      const historyTokenRef = useRef(0)
+      const detailTokenRef = useRef(0)
+      /** IDEA-style log filters sent to the host: ref / author / date preset / path. */
+      const [historyFilters, setHistoryFilters] = useState({ ref: '', author: '', since: '', path: '' })
+      const historyFiltersRef = useRef(historyFilters)
+      historyFiltersRef.current = historyFilters
+      /** Whether the history branch filter's popup is open. */
+      const [histBranchOpen, setHistBranchOpen] = useState(false)
+      const [histBranchQuery, setHistBranchQuery] = useState('')
+      /** The filter pill and its popup together, for the outside-click close. */
+      const histBranchWrapRef = useRef(null)
+      /** Client-side text-or-hash search over the loaded commits. */
+      const [historyQuery, setHistoryQuery] = useState('')
+      /** Path filter draft, applied on Enter/blur so typing is not a git call each key. */
+      const [historyPathDraft, setHistoryPathDraft] = useState('')
+      /** Every author on the current ref, for the user filter's options. */
+      const [historyAuthors, setHistoryAuthors] = useState([])
       /** One sync/branch operation running; the panel is busy while it lasts. */
       const [opBusy, setOpBusy] = useState(false)
       /** What the running operation is called, for the progress band. */
@@ -1097,6 +1178,8 @@ window.__ModuleLoader__.load({
         // status can be mistaken for this one.
         requestRef.current += 1
         diffTokenRef.current += 1
+        historyTokenRef.current += 1
+        detailTokenRef.current += 1
         autoSelectRef.current = readPrefs().selectByDefault
         autoPreviewRef.current = true
         setLoading(true)
@@ -1106,6 +1189,17 @@ window.__ModuleLoader__.load({
         setSelectedPath('')
         setPreview(null)
         setNotice(null)
+        // The history belongs to the previous repository; start closed.
+        historyOpenRef.current = false
+        setHistoryOpen(false)
+        setHistory(null)
+        setHistoryHash('')
+        setCommitDetail(null)
+        setHistoryQuery('')
+        setHistoryPathDraft('')
+        historyFiltersRef.current = { ref: '', author: '', since: '', path: '' }
+        setHistoryFilters(historyFiltersRef.current)
+        setHistoryAuthors([])
         setCwd(next)
       }, [cwd])
 
@@ -1157,7 +1251,8 @@ window.__ModuleLoader__.load({
           setLoadError('')
           const files = Array.isArray(next.files) ? next.files : []
           // The IDE opens the first change by itself; so does this panel.
-          if (autoPreviewRef.current && files.length > 0) {
+          // The history view owns the right pane, so it is left alone.
+          if (autoPreviewRef.current && files.length > 0 && historyOpenRef.current !== true) {
             autoPreviewRef.current = false
             void openPreviewRef.current?.(files[0])
           }
@@ -1258,6 +1353,8 @@ window.__ModuleLoader__.load({
       const flushSave = useCallback(async () => {
         const shown = previewRef.current
         if (shown === null || shown.loading === true || shown.error !== undefined) return
+        // A historical preview describes a commit, not the working tree.
+        if (shown.readOnly === true) return
         if (shown.truncated === true || shown.kind === 'binary' || shown.kind === 'tooLarge') return
         if (!hasWorkingTreeContent(Array.isArray(shown.rows) ? shown.rows : [])) return
         const content = bodyText()
@@ -1325,6 +1422,147 @@ window.__ModuleLoader__.load({
         }
       }, [cwd, flushSave])
       openPreviewRef.current = openPreview
+
+      /**
+       * Load one page of the commit history. Skip 0 replaces the list; a later
+       * skip appends the next page under it.
+       * @param {number} [skip] - how many commits the list already holds.
+       */
+      const loadHistory = useCallback(async (skip = 0) => {
+        if (cwd === '') return
+        const token = historyTokenRef.current + 1
+        historyTokenRef.current = token
+        const filters = historyFiltersRef.current
+        setHistory(previous => (skip === 0
+          ? { loading: true, loadingMore: false, error: '', commits: [], hasMore: false }
+          : { loading: false, loadingMore: true, error: '', commits: previous?.commits ?? [], hasMore: previous?.hasMore === true }))
+        try {
+          const page = await api('log', {
+            cwd,
+            skip,
+            // First screen 200 commits; every "load more" appends 100.
+            limit: skip === 0 ? 200 : 100,
+            ref: filters.ref === '' ? undefined : filters.ref,
+            author: filters.author === '' ? undefined : filters.author,
+            since: sinceForPreset(filters.since),
+            path: filters.path === '' ? undefined : filters.path,
+          })
+          if (historyTokenRef.current !== token) return
+          const commits = Array.isArray(page.commits) ? page.commits : []
+          if (Array.isArray(page.authors)) setHistoryAuthors(page.authors)
+          setHistory(previous => ({
+            loading: false,
+            loadingMore: false,
+            error: '',
+            commits: skip === 0 ? commits : [...(previous?.commits ?? []), ...commits],
+            hasMore: page.hasMore === true,
+          }))
+        } catch (error) {
+          if (historyTokenRef.current !== token) return
+          setHistory(previous => ({
+            loading: false,
+            loadingMore: false,
+            error: errorText(t, error),
+            commits: previous?.commits ?? [],
+            hasMore: previous?.hasMore === true,
+          }))
+        }
+      }, [cwd, t])
+
+      /**
+       * Select one commit and read its message and changed files.
+       * @param {string} hash - the commit's short hash.
+       */
+      const openCommit = useCallback(async (hash) => {
+        const token = detailTokenRef.current + 1
+        detailTokenRef.current = token
+        diffTokenRef.current += 1
+        setHistoryHash(hash)
+        setPreview(null)
+        setSelectedPath('')
+        setCommitDetail({ loading: true, hash })
+        try {
+          const data = await api('show', { cwd, hash })
+          if (detailTokenRef.current !== token) return
+          setCommitDetail({ loading: false, hash, data })
+        } catch (error) {
+          if (detailTokenRef.current !== token) return
+          setCommitDetail({ loading: false, hash, error: errorText(t, error) })
+        }
+      }, [cwd, t])
+
+      /**
+       * Show one file's change inside the selected commit, read-only.
+       * @param {string} hash - the commit's short hash.
+       * @param {object} file - name-status entry from the commit detail.
+       */
+      const openCommitFile = useCallback(async (hash, file) => {
+        const token = diffTokenRef.current + 1
+        diffTokenRef.current = token
+        setSelectedPath(file.path)
+        setPreview({ loading: true, path: file.path })
+        try {
+          const result = await api('preview', { cwd, path: file.path, origPath: file.origPath, rev: hash })
+          if (diffTokenRef.current !== token) return
+          setPreview({ ...result, loading: false, extraLines: 0 })
+        } catch (error) {
+          if (diffTokenRef.current !== token) return
+          setPreview({ path: file.path, error: errorText(t, error), rows: [] })
+        }
+      }, [cwd, t])
+
+      /** Leave the file diff and return to the commit's own detail. */
+      const closeCommitFile = useCallback(() => {
+        diffTokenRef.current += 1
+        setPreview(null)
+        setSelectedPath('')
+      }, [])
+
+      /** Flip between the working-tree view and the commit history. */
+      const toggleHistory = useCallback(() => {
+        const next = historyOpenRef.current !== true
+        historyOpenRef.current = next
+        // Anything typed into the working-tree pane belongs on disk first.
+        window.clearTimeout(editTimerRef.current)
+        void flushSaveRef.current?.()
+        diffTokenRef.current += 1
+        setPreview(null)
+        setSelectedPath('')
+        setHistoryOpen(next)
+        setHistBranchOpen(false)
+        setHistBranchQuery('')
+        if (next) {
+          setHistoryHash('')
+          setCommitDetail(null)
+          // Entering history starts unselected: every branch's commits, not
+          // the current branch pre-picked.
+          historyFiltersRef.current = { ...historyFiltersRef.current, ref: '' }
+          setHistoryFilters(historyFiltersRef.current)
+          void loadHistory(0)
+          // The branch filter needs the branch table; reuse the popup's cache.
+          if (branchData === null) {
+            void api('branches', { cwd }).then(data => setBranchData(data)).catch(() => {})
+          }
+        }
+      }, [branchData, cwd, loadHistory])
+
+      /**
+       * Change one host-side log filter and reload the first page. The selected
+       * commit and its detail belong to the old result set, so they are dropped.
+       * @param {string} key - ref | author | since | path.
+       * @param {string} value - the new filter value.
+       */
+      const setHistoryFilter = useCallback((key, value) => {
+        const next = { ...historyFiltersRef.current, [key]: value }
+        historyFiltersRef.current = next
+        setHistoryFilters(next)
+        setHistoryHash('')
+        setCommitDetail(null)
+        diffTokenRef.current += 1
+        setPreview(null)
+        setSelectedPath('')
+        void loadHistory(0)
+      }, [loadHistory])
 
       /**
        * One horizontal drag. The pointer paints straight onto the element once per
@@ -1633,27 +1871,92 @@ window.__ModuleLoader__.load({
         }
       }, [branchOpen, loadBranches])
 
-      // Clicking anywhere else closes the popup, the way an IDE menu does.
+      /** The × every history filter carries once it holds a value. */
+      const filterClear = onClear => h('button', {
+        type: 'button',
+        className: 'dshgc-filter-clear',
+        title: t('history.clear'),
+        'aria-label': t('history.clear'),
+        onClick: onClear,
+      }, h(CloseIcon))
+
+      /** The history filter's pill opens the same branch popup in pick mode. */
+      const openHistBranchPopup = useCallback(() => {
+        const next = !histBranchOpen
+        setHistBranchOpen(next)
+        if (next) {
+          setHistBranchQuery('')
+          if (branchData === null) void loadBranches()
+        }
+      }, [histBranchOpen, branchData, loadBranches])
+
+      // Every popup dismisses on a press outside it, the way an IDE menu does.
+      // The listener lives on the document the panel is actually rendered into
+      // (the plugin's own `window` may not see presses elsewhere in the shell),
+      // and a window blur covers presses that land in another frame or app.
       useEffect(() => {
-        if (!branchOpen) return undefined
+        if (!settingsOpen && !branchOpen && !histBranchOpen && dialog === null && rollbackTarget === null) return undefined
+        // The shell and the panel can live in different documents (frames), so
+        // a press in the sidebar or a sibling pane never reaches this frame's
+        // own document. Walk up to the top and listen on every ancestor too.
+        const docs = []
+        let frame = window
+        while (frame) {
+          try {
+            if (frame.document && !docs.includes(frame.document)) docs.push(frame.document)
+          } catch { /* cross-origin ancestor: cannot listen there */ }
+          let next = null
+          try { next = frame.parent === frame ? null : frame.parent } catch { next = null }
+          frame = next
+        }
         /**
          * @param {PointerEvent} event - the press.
          */
         const onPointerDown = (event) => {
-          const box = branchWrapRef.current
-          if (box !== null && box.contains(event.target)) return
+          if (settingsOpen) {
+            const box = settingsWrapRef.current
+            if (box === null || !box.contains(event.target)) setSettingsOpen(false)
+          }
+          if (branchOpen) {
+            const box = branchWrapRef.current
+            if (box === null || !box.contains(event.target)) {
+              setBranchOpen(false)
+              setBranchExpanded('')
+            }
+          }
+          if (histBranchOpen) {
+            const box = histBranchWrapRef.current
+            if (box === null || !box.contains(event.target)) setHistBranchOpen(false)
+          }
+          // Modal masks only span the panel; a press beyond it dismisses too.
+          const root = rootRef.current
+          if (root === null || !root.contains(event.target)) {
+            setDialog(null)
+            setRollbackTarget(null)
+          }
+        }
+        const onBlur = () => {
+          setSettingsOpen(false)
           setBranchOpen(false)
           setBranchExpanded('')
+          setHistBranchOpen(false)
+          setDialog(null)
+          setRollbackTarget(null)
         }
-        window.addEventListener('pointerdown', onPointerDown, true)
-        return () => { window.removeEventListener('pointerdown', onPointerDown, true) }
-      }, [branchOpen])
+        for (const doc of docs) doc.addEventListener('pointerdown', onPointerDown, true)
+        window.addEventListener('blur', onBlur)
+        return () => {
+          for (const doc of docs) doc.removeEventListener('pointerdown', onPointerDown, true)
+          window.removeEventListener('blur', onBlur)
+        }
+      }, [settingsOpen, branchOpen, histBranchOpen, dialog, rollbackTarget])
 
       // The branch table belongs to one project, so a switch drops the old answer.
       useEffect(() => {
         setBranchData(null)
         setBranchOpen(false)
         setBranchExpanded('')
+        setHistBranchOpen(false)
         setDialog(null)
       }, [cwd])
 
@@ -1662,12 +1965,29 @@ window.__ModuleLoader__.load({
         const box = branchWrapRef.current
         const root = rootRef.current
         if (!branchOpen || box === null || root === null) return
-        const width = Math.min(460, root.clientWidth - 28)
-        const left = box.getBoundingClientRect().left - root.getBoundingClientRect().left
-        const clamped = Math.max(14, Math.min(left, root.clientWidth - width - 14))
+        const pillLeft = box.getBoundingClientRect().left - root.getBoundingClientRect().left
+        const anchor = Math.max(14, pillLeft)
+        // Reserve room beside the list for the second-level menu (~240px) so it
+        // can hang to the right instead of covering the branch tree.
+        const width = Math.max(260, Math.min(460, root.clientWidth - anchor - 254))
+        const clamped = Math.max(14, Math.min(pillLeft, root.clientWidth - width - 14))
         box.style.setProperty('--dshgc-pop-left', `${Math.round(clamped)}px`)
         box.style.setProperty('--dshgc-pop-width', `${Math.round(width)}px`)
       }, [branchOpen, narrow])
+
+      // The filter's popup hangs under the toolbar pill, inside the panel's edge.
+      useEffect(() => {
+        const box = histBranchWrapRef.current
+        const root = rootRef.current
+        if (!histBranchOpen || box === null || root === null) return
+        const rootBox = root.getBoundingClientRect()
+        const pillBox = box.getBoundingClientRect()
+        const width = Math.max(200, Math.min(320, root.clientWidth - 28))
+        const left = Math.max(14, Math.min(pillBox.left - rootBox.left, root.clientWidth - width - 14))
+        box.style.setProperty('--dshgc-pop-left', `${Math.round(left)}px`)
+        box.style.setProperty('--dshgc-pop-width', `${Math.round(width)}px`)
+        box.style.setProperty('--dshgc-pop-top', `${Math.round(pillBox.bottom - rootBox.top + 4)}px`)
+      }, [histBranchOpen, narrow])
 
       // The second-level menu hangs beside the row it came from, IDEA's shape.
       // It lives outside the list so the list's own scroll cannot clip it.
@@ -1725,6 +2045,12 @@ window.__ModuleLoader__.load({
           const result = await api(method, { cwd, sessionId, ...payload }, controller.signal)
           if (result.status !== null && result.status !== undefined) setData({ ...result.status, cwd })
           setBranchData(null)
+          // A sync or branch operation rewrites what the history view shows.
+          if (historyOpenRef.current) {
+            setHistoryHash('')
+            setCommitDetail(null)
+            void loadHistory(0)
+          }
           if (close === true) {
             setBranchOpen(false)
             setBranchExpanded('')
@@ -1748,7 +2074,7 @@ window.__ModuleLoader__.load({
           setOpBusy(false)
           setOpLabel('')
         }
-      }, [cwd, opBusy, refresh, sessionId, t])
+      }, [cwd, loadHistory, opBusy, refresh, sessionId, t])
 
       /**
        * Stop the operation the progress band is showing. The Host kills git, and
@@ -2146,6 +2472,10 @@ window.__ModuleLoader__.load({
             setDialog(null)
             return
           }
+          if (histBranchOpen) {
+            setHistBranchOpen(false)
+            return
+          }
           if (branchOpen) {
             setBranchOpen(false)
             setBranchExpanded('')
@@ -2160,7 +2490,7 @@ window.__ModuleLoader__.load({
           }
           void submit(false)
         }
-      }, [branchOpen, dialog, submit, submitDialog])
+      }, [branchOpen, histBranchOpen, dialog, submit, submitDialog])
 
 
 
@@ -2219,6 +2549,13 @@ window.__ModuleLoader__.load({
               onQuery: setBranchQuery,
               onToggle: setBranchExpanded,
               onAction: runAction,
+              collapsedRemotes,
+              onToggleRemote: remote => setCollapsedRemotes(previous => {
+                const next = new Set(previous)
+                if (next.has(remote)) next.delete(remote)
+                else next.add(remote)
+                return next
+              }),
             }) : null,
             branchOpen
               ? renderBranchSubmenu({
@@ -2243,61 +2580,18 @@ window.__ModuleLoader__.load({
             ? h('span', { className: 'dshgc-count' }, t('header.files', { count: files.length }))
             : null,
           h('div', { className: 'dshgc-top-grow' }),
+          // The history toggle lives in the header, not the toolbar: the
+          // toolbar swaps its whole action set while history is open, and the
+          // way back has to stay put.
           h('button', {
-            type: 'button', className: 'dshgc-icon-button dshgc-tip', title: t('header.refresh'), 'aria-label': t('header.refresh'), 'data-tip': t('header.refresh'),
-            onClick: () => { void refresh() }, disabled: loading || busy || cwd === '',
-          }, h(RefreshIcon)),
-        ),
-        view?.repo !== null && view?.repo !== undefined ? h('div', { className: 'dshgc-toolbar' },
-          h('span', { className: 'dshgc-toolbar-label' }, t('toolbar.label')),
-          h('button', {
-            type: 'button', className: 'dshgc-icon-button dshgc-tip',
-            title: t('toolbar.update'), 'aria-label': t('toolbar.update'), 'data-tip': t('toolbar.update'),
-            disabled: busy || opBusy || cwd === '',
-            onClick: () => { void runOp('pull', { strategy: prefs.updateStrategy }, t('sync.update'), false) },
-          }, h(PullIcon)),
-          h('button', {
-            type: 'button', className: 'dshgc-icon-button dshgc-tip',
-            title: t('toolbar.push'), 'aria-label': t('toolbar.push'), 'data-tip': t('toolbar.push'),
-            disabled: busy || opBusy || cwd === '',
-            onClick: () => { void runOp('push', {}, t('sync.push'), false) },
-          }, h(PushIcon)),
-          h('button', {
-            type: 'button', className: 'dshgc-icon-button dshgc-tip',
-            title: t('toolbar.remotes'), 'aria-label': t('toolbar.remotes'), 'data-tip': t('toolbar.remotes'),
-            disabled: busy || opBusy || cwd === '',
-            onClick: () => { void openRemotes() },
-          }, h(RemoteIcon)),
-          h('span', { className: 'dshgc-toolbar-sep' }),
-          h('button', {
-            type: 'button', className: 'dshgc-icon-button dshgc-tip', title: t('toolbar.rollback'), 'aria-label': t('toolbar.rollback'), 'data-tip': t('toolbar.rollback'),
-            disabled: busy || selectedFiles.length === 0,
-            onClick: () => setRollbackTarget({ paths: selectedFiles.map(file => file.path) }),
-          }, h(RollbackIcon)),
-          h('button', {
-            type: 'button', className: 'dshgc-icon-button dshgc-tip', title: t('toolbar.showDiff'), 'aria-label': t('toolbar.showDiff'), 'data-tip': t('toolbar.showDiff'),
-            disabled: busy || selectedPath === '',
-            onClick: () => {
-              const file = files.find(entry => entry.path === selectedPath)
-              if (file !== undefined) void openPreview(file)
-            },
-          }, h(DiffIcon)),
-          h('span', { className: 'dshgc-toolbar-sep' }),
-          h('button', {
-            type: 'button', className: `dshgc-icon-button dshgc-tip ${groupByDir ? 'dshgc-icon-button-on' : ''}`,
-            title: t('toolbar.group'), 'aria-label': t('toolbar.group'), 'data-tip': t('toolbar.group'), 'aria-pressed': groupByDir,
-            onClick: () => setGroupByDir(value => !value),
-          }, h(GroupIcon)),
-          h('button', {
-            type: 'button', className: 'dshgc-icon-button dshgc-tip', title: t('toolbar.expandAll'), 'aria-label': t('toolbar.expandAll'), 'data-tip': t('toolbar.expandAll'),
-            onClick: expandAllDirs,
-          }, h(ExpandIcon)),
-          h('button', {
-            type: 'button', className: 'dshgc-icon-button dshgc-tip', title: t('toolbar.collapseAll'), 'aria-label': t('toolbar.collapseAll'), 'data-tip': t('toolbar.collapseAll'),
-            onClick: collapseAllDirs,
-          }, h(CollapseIcon)),
-          h('span', { className: 'dshgc-toolbar-sep' }),
-          h('div', { className: 'dshgc-settings-wrap' },
+            type: 'button', className: `dshgc-icon-button dshgc-tip ${historyOpen ? 'dshgc-icon-button-on' : ''}`,
+            title: t('header.history'), 'aria-label': t('header.history'), 'data-tip': t('header.history'), 'aria-pressed': historyOpen,
+            disabled: busy || cwd === '' || view?.repo === null || view?.repo === undefined,
+            onClick: toggleHistory,
+          }, h(HistoryIcon)),
+          // Panel settings sit beside the history toggle, top-right, so they
+          // stay reachable in both the working-tree and history toolbars.
+          h('div', { className: 'dshgc-settings-wrap dshgc-settings-top', ref: settingsWrapRef },
             h('button', {
               type: 'button', className: `dshgc-icon-button dshgc-tip ${settingsOpen ? 'dshgc-icon-button-on' : ''}`,
               title: t('toolbar.settings'), 'aria-label': t('toolbar.settings'), 'data-tip': t('toolbar.settings'), 'aria-expanded': settingsOpen,
@@ -2327,14 +2621,147 @@ window.__ModuleLoader__.load({
               ),
             ) : null,
           ),
-          // Only the conversation seat can hand the view back to Chat; the
-          // sidebar tab has its own close control, so no dead button here.
-          typeof props.openView === 'function'
-            ? h('button', {
-              type: 'button', className: 'dshgc-icon-button dshgc-tip', title: t('toolbar.close'), 'aria-label': t('toolbar.close'), 'data-tip': t('toolbar.close'),
-              onClick: () => { props.openView('chat') },
-            }, h(CloseIcon))
-            : null,
+          h('button', {
+            type: 'button', className: 'dshgc-icon-button dshgc-tip', title: t('header.refresh'), 'aria-label': t('header.refresh'), 'data-tip': t('header.refresh'),
+            onClick: () => { void refresh(); if (historyOpenRef.current) void loadHistory(0) }, disabled: loading || busy || cwd === '',
+          }, h(RefreshIcon)),
+        ),
+        view?.repo !== null && view?.repo !== undefined ? h('div', { className: `dshgc-toolbar${historyOpen ? ' dshgc-toolbar-history' : ''}` },
+          h('span', { className: 'dshgc-toolbar-label' }, t('toolbar.label')),
+          // History mode swaps the whole action set for IDEA-style log filters.
+          historyOpen ? h('span', { className: 'dshgc-filter' },
+            h('input', {
+              type: 'search', className: 'dshgc-filter-input dshgc-filter-search',
+              value: historyQuery, placeholder: t('history.search'), 'aria-label': t('history.search'),
+              onChange: event => setHistoryQuery(event.target.value),
+            }),
+            historyQuery !== '' ? filterClear(() => setHistoryQuery('')) : null,
+          ) : null,
+          historyOpen ? h('div', { className: 'dshgc-branch-wrap', ref: histBranchWrapRef },
+            // Closed, the filter wears the same box as the user / date selects;
+            // open, it drops the branch popup instead of a native list.
+            h('button', {
+              type: 'button',
+              className: `dshgc-select dshgc-select-tight dshgc-select-button${historyFilters.ref === '' ? ' dshgc-select-placeholder' : ''}${histBranchOpen ? ' dshgc-select-button-open' : ''}`,
+              title: historyFilters.ref === '' ? t('history.branchHint') : undefined,
+              'aria-label': t('history.branch'),
+              'aria-expanded': histBranchOpen,
+              onClick: openHistBranchPopup,
+            },
+              h('span', { className: 'dshgc-select-button-text' },
+                historyFilters.ref === '' ? t('history.branch') : (historyFilters.ref === 'HEAD' ? t('history.branchAll') : historyFilters.ref)),
+              // A picked ref says so on the box itself, not only in the popup.
+              historyFilters.ref !== '' ? h('span', { className: 'dshgc-branch-badge dshgc-branch-badge-on' }, '✓') : null,
+              h('span', { className: 'dshgc-select-arrow', 'aria-hidden': 'true' }),
+            ),
+            historyFilters.ref !== '' ? filterClear(() => setHistoryFilter('ref', '')) : null,
+            histBranchOpen ? renderBranchPopup({
+              t,
+              data: branchData,
+              loading: branchLoading,
+              query: histBranchQuery,
+              onQuery: setHistBranchQuery,
+              collapsedRemotes,
+              onToggleRemote: remote => setCollapsedRemotes(previous => {
+                const next = new Set(previous)
+                if (next.has(remote)) next.delete(remote)
+                else next.add(remote)
+                return next
+              }),
+              picked: historyFilters.ref,
+              onPick: value => {
+                setHistBranchOpen(false)
+                setHistoryFilter('ref', value)
+              },
+            }) : null,
+          ) : null,
+          // No "all" row: the hidden placeholder stands for unselected = all,
+          // and the × beside the control is the way back to it.
+          historyOpen ? h('span', { className: 'dshgc-filter' },
+            h('select', {
+              className: `dshgc-select dshgc-select-tight${historyFilters.author === '' ? ' dshgc-select-placeholder' : ''}`,
+              value: historyFilters.author, 'aria-label': t('history.user'),
+              onChange: event => setHistoryFilter('author', event.target.value),
+            },
+              h('option', { value: '', disabled: true, hidden: true }, t('history.user')),
+              ...historyAuthors.map(name => h('option', { key: name, value: name }, name)),
+            ),
+            historyFilters.author !== '' ? filterClear(() => setHistoryFilter('author', '')) : null,
+          ) : null,
+          historyOpen ? h('span', { className: 'dshgc-filter' },
+            h('select', {
+              className: `dshgc-select dshgc-select-tight${historyFilters.since === '' ? ' dshgc-select-placeholder' : ''}`,
+              value: historyFilters.since, 'aria-label': t('history.date'),
+              onChange: event => setHistoryFilter('since', event.target.value),
+            },
+              h('option', { value: '', disabled: true, hidden: true }, t('history.date')),
+              h('option', { value: 'today' }, t('history.dateToday')),
+              h('option', { value: '7' }, t('history.date7')),
+              h('option', { value: '30' }, t('history.date30')),
+            ),
+            historyFilters.since !== '' ? filterClear(() => setHistoryFilter('since', '')) : null,
+          ) : null,
+          historyOpen ? h('span', { className: 'dshgc-filter' },
+            h('input', {
+              type: 'text', className: 'dshgc-filter-input', value: historyPathDraft, placeholder: t('history.path'), 'aria-label': t('history.path'),
+              onChange: event => setHistoryPathDraft(event.target.value),
+              onBlur: () => setHistoryFilter('path', historyPathDraft.trim()),
+              onKeyDown: event => { if (event.key === 'Enter') setHistoryFilter('path', historyPathDraft.trim()) },
+            }),
+            historyPathDraft !== '' ? filterClear(() => { setHistoryPathDraft(''); setHistoryFilter('path', '') }) : null,
+          ) : null,
+          historyOpen ? h('button', {
+            type: 'button', className: 'dshgc-icon-button dshgc-tip',
+            title: t('toolbar.refreshHistory'), 'aria-label': t('toolbar.refreshHistory'), 'data-tip': t('toolbar.refreshHistory'),
+            disabled: busy || opBusy || history?.loading === true,
+            onClick: () => { void loadHistory(0) },
+          }, h(RefreshIcon)) : null,
+          !historyOpen ? h('button', {
+            type: 'button', className: 'dshgc-icon-button dshgc-tip',
+            title: t('toolbar.update'), 'aria-label': t('toolbar.update'), 'data-tip': t('toolbar.update'),
+            disabled: busy || opBusy || cwd === '',
+            onClick: () => { void runOp('pull', { strategy: prefs.updateStrategy }, t('sync.update'), false) },
+          }, h(PullIcon)) : null,
+          !historyOpen ? h('button', {
+            type: 'button', className: 'dshgc-icon-button dshgc-tip',
+            title: t('toolbar.push'), 'aria-label': t('toolbar.push'), 'data-tip': t('toolbar.push'),
+            disabled: busy || opBusy || cwd === '',
+            onClick: () => { void runOp('push', {}, t('sync.push'), false) },
+          }, h(PushIcon)) : null,
+          !historyOpen ? h('button', {
+            type: 'button', className: 'dshgc-icon-button dshgc-tip',
+            title: t('toolbar.remotes'), 'aria-label': t('toolbar.remotes'), 'data-tip': t('toolbar.remotes'),
+            disabled: busy || opBusy || cwd === '',
+            onClick: () => { void openRemotes() },
+          }, h(RemoteIcon)) : null,
+          !historyOpen ? h('span', { className: 'dshgc-toolbar-sep' }) : null,
+          !historyOpen ? h('button', {
+            type: 'button', className: 'dshgc-icon-button dshgc-tip', title: t('toolbar.rollback'), 'aria-label': t('toolbar.rollback'), 'data-tip': t('toolbar.rollback'),
+            disabled: busy || selectedFiles.length === 0,
+            onClick: () => setRollbackTarget({ paths: selectedFiles.map(file => file.path) }),
+          }, h(RollbackIcon)) : null,
+          !historyOpen ? h('button', {
+            type: 'button', className: 'dshgc-icon-button dshgc-tip', title: t('toolbar.showDiff'), 'aria-label': t('toolbar.showDiff'), 'data-tip': t('toolbar.showDiff'),
+            disabled: busy || selectedPath === '',
+            onClick: () => {
+              const file = files.find(entry => entry.path === selectedPath)
+              if (file !== undefined) void openPreview(file)
+            },
+          }, h(DiffIcon)) : null,
+          !historyOpen ? h('span', { className: 'dshgc-toolbar-sep' }) : null,
+          !historyOpen ? h('button', {
+            type: 'button', className: `dshgc-icon-button dshgc-tip ${groupByDir ? 'dshgc-icon-button-on' : ''}`,
+            title: t('toolbar.group'), 'aria-label': t('toolbar.group'), 'data-tip': t('toolbar.group'), 'aria-pressed': groupByDir,
+            onClick: () => setGroupByDir(value => !value),
+          }, h(GroupIcon)) : null,
+          !historyOpen ? h('button', {
+            type: 'button', className: 'dshgc-icon-button dshgc-tip', title: t('toolbar.expandAll'), 'aria-label': t('toolbar.expandAll'), 'data-tip': t('toolbar.expandAll'),
+            onClick: expandAllDirs,
+          }, h(ExpandIcon)) : null,
+          !historyOpen ? h('button', {
+            type: 'button', className: 'dshgc-icon-button dshgc-tip', title: t('toolbar.collapseAll'), 'aria-label': t('toolbar.collapseAll'), 'data-tip': t('toolbar.collapseAll'),
+            onClick: collapseAllDirs,
+          }, h(CollapseIcon)) : null,
         ) : null,
         loadError !== '' && data !== null
           ? h('div', { className: 'dshgc-banner dshgc-banner-error' }, t('error.load', { message: loadError }))
@@ -2365,6 +2792,7 @@ window.__ModuleLoader__.load({
           groupByDir, collapsedDirs, toggleDir, busy, initRepository, retry: () => { void refresh() },
           collapsedSections, toggleSectionCollapse,
           selectedPath, preview, openPreview,
+          historyOpen, history, historyHash, historyQuery, commitDetail, openCommit, openCommitFile, closeCommitFile, loadHistory,
           splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
           listWidth, splitRef, startListDrag,
           saveState, editBodyRef, editGutterRef, onEditInput,
@@ -2382,7 +2810,7 @@ window.__ModuleLoader__.load({
           onCancel: cancelOp,
           t,
         }),
-        view?.repo !== null && view?.repo !== undefined && files.length > 0 ? h('footer', { className: 'dshgc-commit' },
+        view?.repo !== null && view?.repo !== undefined && files.length > 0 && !historyOpen ? h('footer', { className: 'dshgc-commit' },
           h('div', { className: 'dshgc-commit-row' },
             h('label', { className: 'dshgc-check' },
               h('input', {
@@ -2488,7 +2916,7 @@ window.__ModuleLoader__.load({
       const {
         cwd, data, files, loadError, t, selected, toggleSelected, toggleSection,
         groupByDir, collapsedDirs, toggleDir, busy, retry, initRepository, collapsedSections, toggleSectionCollapse,
-        selectedPath, preview, openPreview, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef,
+        selectedPath, preview, openPreview, historyOpen, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef,
         startSplitDrag, syncPaneScroll, listWidth, splitRef, startListDrag,
         saveState, editBodyRef, editGutterRef, onEditInput,
       } = view
@@ -2522,6 +2950,9 @@ window.__ModuleLoader__.load({
           }, busy ? t('empty.noRepo.initializing') : t('empty.noRepo.init')),
         )
       }
+      // The history view replaces the working-tree list, and stays reachable
+      // even when the tree is clean.
+      if (historyOpen === true) return renderHistory(view)
       if (files.length === 0) {
         return emptyState(t('empty.clean.title'), t('empty.clean.body'))
       }
@@ -2662,6 +3093,202 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * The history view: commits on the left, the selected commit's message and
+     * files on the right, and a clicked file's read-only diff in their place.
+     * @param {object} view - history state, detail state, and preview plumbing.
+     * @returns {React.ReactNode} the split body.
+     */
+    /**
+     * Lay the commit DAG out into vertical lanes, the way an IDE log draws its
+     * branch graph. Each lane waits for one commit hash; a commit takes the
+     * leftmost lane waiting for it (or a free lane), its first parent continues
+     * that lane, extra parents open new lanes, and other lanes waiting for the
+     * same commit merge into it. Returns per-row geometry plus the lane count.
+     * @param {Array<object>} commits - newest first, each with `parents`.
+     * @returns {{ rows: Array<object>, width: number }} geometry and widest lane count.
+     */
+    function graphRows(commits) {
+      const lanes = []
+      const rows = []
+      let width = 0
+      const same = (a, b) => a === b || (a !== '' && b !== '' && (a.startsWith(b) || b.startsWith(a)))
+      for (const commit of commits) {
+        const parents = Array.isArray(commit.parents) ? commit.parents : []
+        const incoming = []
+        lanes.forEach((wait, index) => { if (wait !== null && same(wait, commit.hash)) incoming.push(index) })
+        let lane
+        if (incoming.length > 0) {
+          lane = incoming[0]
+        } else {
+          lane = lanes.findIndex(wait => wait === null)
+          if (lane === -1) { lane = lanes.length; lanes.push(null) }
+        }
+        const pass = []
+        lanes.forEach((wait, index) => { if (wait !== null && !incoming.includes(index)) pass.push(index) })
+        const mergeIn = incoming.filter(index => index !== lane)
+        const after = lanes.slice()
+        for (const index of incoming) after[index] = null
+        after[lane] = parents[0] ?? null
+        const branchOut = []
+        for (const parent of parents.slice(1)) {
+          let slot = after.findIndex((wait, index) => wait === null && index !== lane)
+          if (slot === -1) { slot = after.length; after.push(null) }
+          after[slot] = parent
+          branchOut.push(slot)
+        }
+        width = Math.max(width, lanes.length, after.length)
+        rows.push({ lane, pass, mergeIn, branchOut, top: incoming.includes(lane), bottom: parents.length > 0 })
+        lanes.length = 0
+        lanes.push(...after)
+      }
+      return { rows, width }
+    }
+
+    /**
+     * One commit row's slice of the branch graph: straight pass-through lanes,
+     * the commit dot, merge-in curves from above and branch-out curves below.
+     * @param {object} row - geometry from graphRows.
+     * @param {number} colWidth - pixel width of the graph column.
+     * @param {boolean} open - whether this commit is the selected one.
+     * @returns {React.ReactNode} the SVG cell.
+     */
+    function graphCell(row, colWidth, open) {
+      const x = index => 8 + index * 12
+      const mid = 13
+      const stroke = 'var(--dsw-alias-label-tertiary)'
+      const nodes = []
+      for (const index of row.pass) nodes.push(h('line', { key: `p${index}`, x1: x(index), y1: 0, x2: x(index), y2: 26, stroke }))
+      if (row.top) nodes.push(h('line', { key: 'top', x1: x(row.lane), y1: 0, x2: x(row.lane), y2: mid, stroke }))
+      for (const index of row.mergeIn) {
+        nodes.push(h('path', { key: `m${index}`, d: `M ${x(index)} 0 L ${x(index)} 7 Q ${x(index)} ${mid} ${x(row.lane)} ${mid}`, stroke, fill: 'none' }))
+      }
+      if (row.bottom) nodes.push(h('line', { key: 'bot', x1: x(row.lane), y1: mid, x2: x(row.lane), y2: 26, stroke }))
+      for (const index of row.branchOut) {
+        nodes.push(h('path', { key: `b${index}`, d: `M ${x(row.lane)} ${mid} Q ${x(row.lane)} 26 ${x(index)} 26`, stroke, fill: 'none' }))
+      }
+      nodes.push(h('circle', {
+        key: 'dot', cx: x(row.lane), cy: mid, r: open ? 4 : 3.5,
+        fill: open ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-bg-base)',
+        stroke: 'var(--dsw-alias-brand-primary)', strokeWidth: 1.5,
+      }))
+      return h('svg', { className: 'dshgc-graph', width: colWidth, height: 26, viewBox: `0 0 ${colWidth} 26`, 'aria-hidden': 'true' }, nodes)
+    }
+
+    function renderHistory(view) {
+      const {
+        t, history, historyHash, historyQuery, commitDetail, preview, openCommit, openCommitFile, closeCommitFile, loadHistory,
+        splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
+        listWidth, splitRef, startListDrag, saveState, editBodyRef, editGutterRef, onEditInput,
+      } = view
+      const allCommits = Array.isArray(history?.commits) ? history.commits : []
+      const needle = typeof historyQuery === 'string' ? historyQuery.trim().toLowerCase() : ''
+      const commits = needle === '' ? allCommits : allCommits.filter(commit =>
+        matchesQuery(needle, commit.subject) || matchesQuery(needle, commit.hash) || matchesQuery(needle, commit.author))
+      const graph = graphRows(commits)
+      const colWidth = graph.width * 12 + 14
+      const loading = history?.loading === true
+      const error = typeof history?.error === 'string' ? history.error : ''
+      const list = h('div', { className: 'dshgc-listcol' },
+        h('div', { className: 'dshgc-list' },
+          h('div', { className: 'dshgc-section' },
+            h('div', { className: 'dshgc-section-head' },
+              h('span', { className: 'dshgc-section-title' }, t('history.title')),
+              h('span', { className: 'dshgc-count' }, t('history.count', { count: commits.length })),
+            ),
+            loading ? h('div', { className: 'dshgc-loading' }, h('span', { className: 'dshgc-spinner' })) : null,
+            error !== '' ? h('div', { className: 'dshgc-history-note dshgc-history-error' }, error) : null,
+            !loading && error === '' && commits.length === 0
+              ? h('div', { className: 'dshgc-history-note' }, t('history.empty'))
+              : null,
+            ...commits.map((commit, index) => h('div', {
+              key: commit.hash,
+              className: `dshgc-row dshgc-history-row${historyHash === commit.hash ? ' dshgc-row-open' : ''}`,
+              role: 'button',
+              tabIndex: 0,
+              'aria-pressed': historyHash === commit.hash,
+              onClick: () => { void openCommit(commit.hash) },
+              onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); void openCommit(commit.hash) } },
+            },
+              graphCell(graph.rows[index], colWidth, historyHash === commit.hash),
+              h('span', { className: 'dshgc-history-hash' }, commit.hash),
+              h('span', { className: 'dshgc-history-subject', title: commit.subject }, commit.subject),
+              h('span', { className: 'dshgc-history-meta' }, `${commit.author} · ${commit.date}`),
+            )),
+            history?.hasMore === true ? h('button', {
+              type: 'button',
+              className: 'dshgc-retry dshgc-history-more',
+              disabled: history?.loadingMore === true,
+              onClick: () => { void loadHistory(allCommits.length) },
+            }, history?.loadingMore === true ? t('history.loadingMore') : t('history.loadMore')) : null,
+          ),
+        ),
+      )
+      let right
+      if (preview !== null && preview !== undefined) {
+        right = h('div', { className: 'dshgc-previewcol' },
+          h('button', { type: 'button', className: 'dshgc-history-back', onClick: closeCommitFile }, `← ${t('history.back')}`),
+          renderPreview({
+            preview, t, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
+            saveState, editBodyRef, editGutterRef, onEditInput,
+          }),
+        )
+      } else if (commitDetail === null || commitDetail === undefined) {
+        right = h('div', { className: 'dshgc-previewcol' }, h('div', { className: 'dshgc-preview-empty' }, t('history.hint')))
+      } else if (commitDetail.loading === true) {
+        right = h('div', { className: 'dshgc-previewcol' }, h('div', { className: 'dshgc-preview-empty' }, h('span', { className: 'dshgc-spinner' })))
+      } else if (commitDetail.error !== undefined) {
+        right = h('div', { className: 'dshgc-previewcol' }, h('div', { className: 'dshgc-preview-empty dshgc-preview-error' }, commitDetail.error))
+      } else {
+        const detail = commitDetail.data
+        const detailFiles = Array.isArray(detail.files) ? detail.files : []
+        right = h('div', { className: 'dshgc-previewcol' },
+          h('div', { className: 'dshgc-commitdetail' },
+            h('div', { className: 'dshgc-commitdetail-head' },
+              h('span', { className: 'dshgc-history-hash' }, detail.hash),
+              h('span', { className: 'dshgc-commitdetail-meta' }, `${detail.author} · ${detail.date}`),
+            ),
+            h('div', { className: 'dshgc-commitdetail-subject' }, detail.subject),
+            detail.body !== '' ? h('pre', { className: 'dshgc-commitdetail-body' }, detail.body) : null,
+            h('div', { className: 'dshgc-commitdetail-files' },
+              h('div', { className: 'dshgc-branch-title' }, t('history.files')),
+              detailFiles.length === 0 ? h('div', { className: 'dshgc-history-note' }, t('history.noFiles')) : null,
+              ...detailFiles.slice(0, 500).map(entry => {
+                const kind = entry.status === 'A' ? 'added'
+                  : entry.status === 'D' ? 'deleted'
+                    : (entry.status === 'R' || entry.status === 'C') ? 'renamed' : 'modified'
+                return h('button', {
+                  key: `${entry.status}${entry.path}`,
+                  type: 'button',
+                  className: 'dshgc-commitfile',
+                  title: entry.origPath !== null && entry.origPath !== undefined ? `${entry.origPath} → ${entry.path}` : entry.path,
+                  onClick: () => { void openCommitFile(detail.hash, entry) },
+                },
+                  h('span', { className: `dshgc-code dshgc-code-${kind}`, title: statusLabel(kind, t), 'aria-hidden': 'true' }, statusCode({ kind })),
+                  h('span', { className: 'dshgc-path' }, entry.path),
+                )
+              }),
+            ),
+          ),
+        )
+      }
+      return h('div', {
+        className: 'dshgc-split',
+        ref: splitRef,
+        style: listWidth === null || listWidth === undefined ? null : { '--dshgc-list-width': `${listWidth}px` },
+      },
+        list,
+        h('div', {
+          className: 'dshgc-splitter dshgc-list-split',
+          role: 'separator',
+          'aria-orientation': 'vertical',
+          title: t('list.resize'),
+          onMouseDown: startListDrag,
+        }),
+        right,
+      )
+    }
+
+    /**
      * The right-hand pane: the selected file's change, or a hint.
      * @param {object} view - preview state, split ratio, pane refs and handlers.
      * @returns {React.ReactNode} pane content.
@@ -2705,7 +3332,7 @@ window.__ModuleLoader__.load({
        * @returns {React.ReactNode} the scrollable editor.
        */
       const editWrap = (diffRows) => {
-        const editable = preview.truncated !== true
+        const editable = preview.truncated !== true && preview.readOnly !== true
         const nodes = diffRows.map((row, index) => {
           if (row.type === 'ctx' || row.type === 'mod' || row.type === 'add') {
             return h('div', {
@@ -2813,7 +3440,9 @@ window.__ModuleLoader__.load({
           },
             h('div', { className: 'dshgc-pane-head' },
               h('span', { className: 'dshgc-pane-title' }, t('preview.old')),
-              h('span', { className: 'dshgc-pane-ref' }, preview.oldRef ? `HEAD ${preview.oldRef}` : t('preview.noBase')),
+              h('span', { className: 'dshgc-pane-ref' }, preview.readOnly === true
+                ? (preview.oldRef ?? t('history.root'))
+                : (preview.oldRef ? `HEAD ${preview.oldRef}` : t('preview.noBase'))),
             ),
             h('div', { className: 'dshgc-pane-scroll', ref: leftPaneRef, onScroll: event => syncPaneScroll('left', event) },
               h('div', { className: 'dshgc-pane-body' }, renderLines(rows, 'left')),
@@ -2832,8 +3461,8 @@ window.__ModuleLoader__.load({
             style: { flexBasis: 'calc(100% - var(--dshgc-left-share,50%))' },
           },
             h('div', { className: 'dshgc-pane-head' },
-              h('span', { className: 'dshgc-pane-title' }, t('preview.new')),
-              h('span', { className: 'dshgc-pane-ref' }, t('preview.workingTree')),
+              h('span', { className: 'dshgc-pane-title' }, preview.readOnly === true ? t('history.version') : t('preview.new')),
+              h('span', { className: 'dshgc-pane-ref' }, preview.readOnly === true ? preview.rev : t('preview.workingTree')),
               h('span', { className: 'dshgc-pane-head-grow' }),
               saveState === 'saving'
                 ? h('span', { className: 'dshgc-pane-note' }, t('edit.saving'))
@@ -3052,11 +3681,15 @@ window.__ModuleLoader__.load({
       ])
     }
 
-    /** Settings (gear) glyph. */
+    /** Settings glyph: a cog / bearing — toothed ring around a centre hole. */
     function GearIcon() {
       return icon([
-        h('circle', { cx: 8, cy: 8, r: 2.2, stroke: 'currentColor', strokeWidth: 1.4 }),
-        h('path', { d: 'M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' }),
+        h('circle', { cx: 8, cy: 8, r: 3.4, stroke: 'currentColor', strokeWidth: 1.4 }),
+        h('circle', { cx: 8, cy: 8, r: 1.4, stroke: 'currentColor', strokeWidth: 1.4 }),
+        h('path', {
+          d: 'M11.4 8h1.4M10.4 5.6l1-1M8 4.6V3.2M5.6 5.6l-1-1M4.6 8H3.2M5.6 10.4l-1 1M8 11.4v1.4M10.4 10.4l1 1',
+          stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round',
+        }),
       ])
     }
 
@@ -3129,6 +3762,15 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    /** History (clock over a rewind arrow) glyph, the history view's toggle. */
+    function HistoryIcon() {
+      return icon([
+        h('path', { d: 'M2.8 8a5.2 5.2 0 1 0 1.55-3.7', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
+        h('path', { d: 'M2.5 2.6v3.1h3.1', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        h('path', { d: 'M8 5.2V8l2 1.4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+      ])
+    }
+
     /** Tag glyph, for the revision picker. */
     function TagIcon() {
       return icon([
@@ -3169,6 +3811,21 @@ window.__ModuleLoader__.load({
     function matchesQuery(needle, text) {
       if (needle === '') return true
       return String(text ?? '').toLowerCase().includes(needle)
+    }
+
+    /**
+     * Turn a date-preset key into the YYYY-MM-DD `--since` day the host wants.
+     * @param {string} preset - '' | 'today' | '7' | '30'.
+     * @returns {string} a date, or '' for no filter.
+     */
+    function sinceForPreset(preset) {
+      if (preset !== 'today' && preset !== '7' && preset !== '30') return ''
+      const days = preset === 'today' ? 0 : Number(preset)
+      const date = new Date()
+      date.setDate(date.getDate() - days)
+      const month = String(date.getMonth() + 1).padStart(2, '0')
+      const day = String(date.getDate()).padStart(2, '0')
+      return `${date.getFullYear()}-${month}-${day}`
     }
 
     /**
@@ -3279,13 +3936,29 @@ window.__ModuleLoader__.load({
      * @returns {{ left: number, top: number }} the offset from the panel's top-left.
      */
     function submenuPlacement(root, pop, row, sub) {
-      let left = pop.right - root.left + 6
-      // No room beside the list: cover its right edge instead of leaving the panel.
-      if (left + sub.width > root.width - 8) left = Math.max(8, pop.right - root.left - sub.width - 6)
-      const bottom = pop.bottom - root.top - 8
-      let top = row.top - root.top
-      // A row near the foot of the list would push the menu past it.
-      if (top + sub.height > bottom) top = Math.max(pop.top - root.top + 8, bottom - sub.height)
+      const gap = 6
+      const rightSide = pop.right - root.left + gap
+      const leftSide = pop.left - root.left - sub.width - gap
+      let left
+      let beside = true
+      if (rightSide + sub.width <= root.width - 8) {
+        left = rightSide
+      } else if (leftSide >= 8) {
+        left = leftSide
+      } else {
+        // Neither side fits: hang below (or above) the list, never over its rows.
+        beside = false
+        left = Math.max(8, Math.min(pop.left - root.left, root.width - sub.width - 8))
+      }
+      if (beside) {
+        const bottom = pop.bottom - root.top - 8
+        let top = row.top - root.top
+        // A row near the foot of the list would push the menu past it.
+        if (top + sub.height > bottom) top = Math.max(pop.top - root.top + 8, bottom - sub.height)
+        return { left: Math.round(left), top: Math.round(top) }
+      }
+      let top = pop.bottom - root.top + gap
+      if (top + sub.height > root.height - 8) top = Math.max(8, pop.top - root.top - sub.height - gap)
       return { left: Math.round(left), top: Math.round(top) }
     }
 
@@ -3313,53 +3986,119 @@ window.__ModuleLoader__.load({
 
     /**
      * The branch popup: search box, commands, then the branch table.
+     *
+     * With `onPick` the same popup becomes the history filter's picker: rows
+     * choose a ref instead of unfolding operations, a `HEAD` row stands for the
+     * current branch, and no row picked means every branch.
      * @param {object} view - `t`, `data`, `loading`, `query`, `expanded`, `busy`,
-     *   `popRef`, `activeRowRef`, `onQuery`, `onToggle`, `onAction`.
+     *   `popRef`, `activeRowRef`, `onQuery`, `onToggle`, `onAction`,
+     *   `collapsedRemotes`, `onToggleRemote`, and in pick mode `picked`, `onPick`.
      * @returns {object} the popup.
      */
     function renderBranchPopup(view) {
-      const { t, data, loading, query, expanded, busy, popRef, activeRowRef, onQuery, onToggle, onAction } = view
+      const { t, data, loading, query, expanded, busy, popRef, activeRowRef, onQuery, onToggle, onAction, collapsedRemotes, onToggleRemote, picked, onPick } = view
+      const picking = typeof onPick === 'function'
       const needle = String(query ?? '').trim().toLowerCase()
       const groups = filterBranches(data, query)
-      const commands = syncActions(data, t).filter(op => matchesQuery(needle, op.label))
+      const commands = picking ? [] : syncActions(data, t).filter(op => matchesQuery(needle, op.label))
+      /**
+       * One branch row. Remote leaves sit under their remote's folder row, so
+       * they indent and show only the branch part of `remote/branch`.
+       * @param {object} branch - the branch row.
+       * @param {string} kind - local | remote | tags.
+       * @param {boolean} nested - whether it is a remote leaf under a folder.
+       * @returns {object} the row element.
+       */
+      const rowFor = (branch, kind, nested) => {
+        const key = `${kind}:${branch.name}`
+        const open = expanded === key
+        const isPicked = picking && picked === branch.name
+        const actions = data === null || picking ? [] : branchActions({ ...branch, kind }, data, t)
+        const label = nested ? branch.name.slice(branch.name.indexOf('/') + 1) : branch.name
+        // Hovering or focusing a row hands it to the submenu beside the list;
+        // in pick mode a click chooses the ref instead, and clears it again.
+        return h('button', {
+          key,
+          ref: open ? activeRowRef : null,
+          type: 'button',
+          className: `dshgc-branch-row${nested ? ' dshgc-branch-row-nested' : ''}${open ? ' dshgc-branch-row-open' : ''}${branch.current === true || isPicked ? ' dshgc-branch-row-on' : ''}`,
+          'aria-expanded': picking ? undefined : open,
+          'aria-pressed': picking ? isPicked : undefined,
+          title: branch.subject ?? '',
+          onClick: picking ? () => { onPick(isPicked ? '' : branch.name) } : () => { onToggle(open ? '' : key) },
+          onMouseEnter: picking ? undefined : () => { onToggle(key) },
+          onFocus: picking ? undefined : () => { onToggle(key) },
+        },
+          h('span', { className: 'dshgc-branch-mark', 'aria-hidden': 'true' }, h(BranchIcon)),
+          h('span', { className: 'dshgc-branch-text' }, label),
+          kind === 'local' && branch.current === true
+            ? h('span', { className: 'dshgc-branch-badge dshgc-branch-badge-on' }, t('branch.current'))
+            : null,
+          isPicked ? h('span', { className: 'dshgc-branch-badge dshgc-branch-badge-on' }, '✓') : null,
+          branch.upstream ? h('span', { className: 'dshgc-branch-sub' }, branch.upstream) : null,
+          branch.ahead > 0 ? h('span', { className: 'dshgc-branch-badge' }, t('branch.ahead', { count: branch.ahead })) : null,
+          branch.behind > 0 ? h('span', { className: 'dshgc-branch-badge' }, t('branch.behind', { count: branch.behind })) : null,
+          branch.gone === true ? h('span', { className: 'dshgc-branch-badge dshgc-branch-gone' }, t('branch.gone')) : null,
+          actions.length > 0 ? h('span', { className: 'dshgc-branch-more' }, h(Chevron, { open: false })) : null,
+        )
+      }
+      // Pick mode leads with the current branch as one choosable row.
+      const headPicked = picking && picked === 'HEAD'
+      const headRow = picking && matchesQuery(needle, t('history.branchAll'))
+        ? h('button', {
+          key: 'head',
+          type: 'button',
+          className: `dshgc-branch-row${headPicked ? ' dshgc-branch-row-on' : ''}`,
+          'aria-pressed': headPicked,
+          onClick: () => { onPick(headPicked ? '' : 'HEAD') },
+        },
+          h('span', { className: 'dshgc-branch-mark', 'aria-hidden': 'true' }, h(BranchIcon)),
+          h('span', { className: 'dshgc-branch-text' }, t('history.branchAll')),
+          headPicked ? h('span', { className: 'dshgc-branch-badge dshgc-branch-badge-on' }, '✓') : null,
+        )
+        : null
       const sections = []
-      for (const kind of ['local', 'remote', 'tags']) {
+      for (const kind of picking ? ['local', 'remote'] : ['local', 'remote', 'tags']) {
         const rows = groups[kind]
         if (rows.length === 0) continue
+        let children
+        if (kind === 'remote') {
+          // IDEA groups remote branches under their remote: a foldable folder
+          // row per remote, then the branch leaves beneath it.
+          const byRemote = new Map()
+          for (const branch of rows) {
+            const slash = branch.name.indexOf('/')
+            const remote = slash > 0 ? branch.name.slice(0, slash) : branch.name
+            if (!byRemote.has(remote)) byRemote.set(remote, [])
+            byRemote.get(remote).push(branch)
+          }
+          children = []
+          for (const [remote, leaves] of byRemote) {
+            const collapsed = collapsedRemotes !== null && collapsedRemotes !== undefined && collapsedRemotes.has(remote)
+            children.push(h('button', {
+              key: `remote-head:${remote}`,
+              type: 'button',
+              className: 'dshgc-branch-row dshgc-branch-remote-head',
+              'aria-expanded': !collapsed,
+              onClick: () => { onToggleRemote(remote) },
+            },
+              h(Chevron, { open: !collapsed }),
+              h('span', { className: 'dshgc-branch-mark', 'aria-hidden': 'true' }, h(RemoteIcon)),
+              h('span', { className: 'dshgc-branch-text' }, remote),
+              h('span', { className: 'dshgc-dircount' }, String(leaves.length)),
+            ))
+            if (!collapsed) for (const branch of leaves) children.push(rowFor(branch, kind, true))
+          }
+        } else {
+          children = rows.map(branch => rowFor(branch, kind, false))
+        }
         sections.push(h('div', { key: kind, className: 'dshgc-branch-group' },
           h('div', { className: 'dshgc-branch-title' }, t(`branch.${kind}`)),
-          ...rows.map(branch => {
-            const key = `${kind}:${branch.name}`
-            const open = expanded === key
-            const actions = data === null ? [] : branchActions({ ...branch, kind }, data, t)
-            // Hovering or focusing a row hands it to the submenu beside the list.
-            return h('button', {
-              key,
-              ref: open ? activeRowRef : null,
-              type: 'button',
-              className: `dshgc-branch-row${open ? ' dshgc-branch-row-open' : ''}${branch.current === true ? ' dshgc-branch-row-on' : ''}`,
-              'aria-expanded': open,
-              title: branch.subject ?? '',
-              onClick: () => { onToggle(open ? '' : key) },
-              onMouseEnter: () => { onToggle(key) },
-              onFocus: () => { onToggle(key) },
-            },
-              h('span', { className: 'dshgc-branch-mark', 'aria-hidden': 'true' }, h(BranchIcon)),
-              h('span', { className: 'dshgc-branch-text' }, branch.name),
-              kind === 'local' && branch.current === true
-                ? h('span', { className: 'dshgc-branch-badge dshgc-branch-badge-on' }, t('branch.current'))
-                : null,
-              branch.upstream ? h('span', { className: 'dshgc-branch-sub' }, branch.upstream) : null,
-              branch.ahead > 0 ? h('span', { className: 'dshgc-branch-badge' }, t('branch.ahead', { count: branch.ahead })) : null,
-              branch.behind > 0 ? h('span', { className: 'dshgc-branch-badge' }, t('branch.behind', { count: branch.behind })) : null,
-              branch.gone === true ? h('span', { className: 'dshgc-branch-badge dshgc-branch-gone' }, t('branch.gone')) : null,
-              actions.length > 0 ? h('span', { className: 'dshgc-branch-more' }, h(Chevron, { open: false })) : null,
-            )
-          }),
+          ...children,
         ))
       }
-      const nothing = sections.length === 0 && commands.length === 0
-      return h('div', { className: 'dshgc-branch-pop', role: 'dialog', 'aria-label': t('branch.menu'), ref: popRef },
+      const nothing = sections.length === 0 && commands.length === 0 && headRow === null
+      return h('div', { className: `dshgc-branch-pop${picking ? ' dshgc-branch-pop-filter' : ''}`, role: 'dialog', 'aria-label': picking ? t('history.branch') : t('branch.menu'), ref: popRef },
         h('input', {
           className: 'dshgc-branch-search',
           type: 'search',
@@ -3381,7 +4120,7 @@ window.__ModuleLoader__.load({
               onClick: () => { onAction({ ...op, command: true }, null) },
             }, op.label)),
           )
-          : null,
+          : headRow === null ? null : h('div', { className: 'dshgc-branch-group dshgc-branch-group-top' }, headRow),
         ...sections,
         nothing ? h('div', { className: 'dshgc-branch-note' }, t('branch.empty')) : null,
       )
@@ -3928,7 +4667,9 @@ window.__ModuleLoader__.load({
 /* Hover hint. A native title tooltip is easy to miss (and slow), so each icon
    carries its own label instead; it never captures the pointer. */
 .dshgc-tip::after{content:attr(data-tip);position:absolute;left:50%;top:calc(100% + 6px);transform:translateX(-50%);z-index:30;padding:4px 8px;border-radius:6px;background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);font-size:11px;line-height:1.4;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .12s ease;box-shadow:0 4px 12px rgba(0,0,0,.18)}
-.dshgc-tip:hover::after,.dshgc-tip:focus-visible::after,.dshgc-tip:focus::after{opacity:1}
+/* Hover (or keyboard focus) only: a mouse click leaves the button focused, and
+   a lingering tip would cover the popover that just opened. */
+.dshgc-tip:hover::after,.dshgc-tip:focus-visible::after{opacity:1}
 .dshgc-icon-button:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .dshgc-icon-button:disabled{opacity:.4;cursor:default}
 /* One line above the toolbar: project picker, then the selected project's
@@ -3942,6 +4683,8 @@ window.__ModuleLoader__.load({
 .dshgc-toolbar-sep{width:1px;height:16px;background:var(--dsw-alias-border-l1);margin:0 6px}
 .dshgc-icon-button-on{color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-interactive-bg-active)}
 .dshgc-settings-wrap{position:relative;display:inline-flex}
+/* In the header the wrap sits at the right edge, so the popover opens leftward. */
+.dshgc-settings-top .dshgc-popover{left:auto;right:0}
 .dshgc-popover{position:absolute;top:30px;left:0;z-index:20;display:flex;flex-direction:column;gap:8px;width:220px;padding:10px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-2);box-shadow:0 6px 18px rgba(0,0,0,.25)}
 .dshgc-pref{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer}
 .dshgc-pref input{accent-color:var(--dsw-alias-brand-primary)}
@@ -3967,7 +4710,7 @@ window.__ModuleLoader__.load({
 /* The branch pill opens the IDEA-style popup: search, commands, branch table. */
 /* The wrap stays unpositioned so the popup anchors to the panel itself: a
    narrow panel then narrows the popup instead of clipping it. */
-.dshgc-branch-wrap{display:inline-flex;min-width:0}
+.dshgc-branch-wrap{display:inline-flex;align-items:center;min-width:0}
 .dshgc-pill-button{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:220px;padding:1px 8px;border:1px solid transparent;border-radius:999px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;cursor:pointer}
 .dshgc-pill-button:hover:not(:disabled){border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary)}
 .dshgc-pill-button:disabled{opacity:.5;cursor:default}
@@ -3975,12 +4718,17 @@ window.__ModuleLoader__.load({
 .dshgc-pill-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dshgc-branch-mark{display:inline-flex;flex:none;align-items:center}
 .dshgc-branch-pop{position:absolute;top:44px;left:var(--dshgc-pop-left,14px);z-index:35;display:flex;flex-direction:column;gap:1px;width:var(--dshgc-pop-width,min(460px,calc(100% - 28px)));max-height:min(440px,62%);overflow:auto;padding:8px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-2);box-shadow:0 10px 28px rgba(0,0,0,.28)}
+.dshgc-branch-pop-filter{top:var(--dshgc-pop-top,76px);width:var(--dshgc-pop-width,260px);max-height:min(360px,52%)}
 .dshgc-branch-search{width:100%;height:28px;margin-bottom:4px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px}
 .dshgc-branch-search:focus{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-1px}
 .dshgc-branch-group{display:flex;flex-direction:column;gap:1px;padding-top:5px;margin-top:5px;border-top:1px solid var(--dsw-alias-border-l1)}
 .dshgc-branch-group-top{padding-top:0;margin-top:0;border-top:0}
 .dshgc-branch-title{padding:2px 6px;font-size:11px;color:var(--dsw-alias-label-tertiary)}
 .dshgc-branch-row{display:flex;align-items:center;gap:6px;width:100%;min-width:0;padding:4px 6px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;text-align:left;cursor:pointer}
+/* Remote branches nest under a foldable remote-name folder, IDEA-style. */
+.dshgc-branch-row-nested{padding-left:26px}
+.dshgc-branch-remote-head{color:var(--dsw-alias-label-secondary);font-weight:500}
+.dshgc-branch-remote-head .dshgc-chevron{flex:none}
 .dshgc-branch-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .dshgc-branch-row-open{background:var(--dsw-alias-interactive-bg-hover)}
 .dshgc-branch-row-on{color:var(--dsw-alias-brand-primary)}
@@ -4014,6 +4762,41 @@ window.__ModuleLoader__.load({
 .dshgc-compare-commits,.dshgc-compare-files{display:flex;flex-direction:column;gap:2px;max-height:170px;overflow:auto;padding-top:6px;border-top:1px solid var(--dsw-alias-border-l1)}
 .dshgc-compare-commit,.dshgc-compare-file{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px}
 .dshgc-compare-hash{flex:none;font-family:var(--dsh-font-family-mono,ui-monospace,SFMono-Regular,Menlo,monospace);color:var(--dsw-alias-brand-primary)}
+/* History view: commit rows, the commit detail, and the way back from a file diff. */
+.dshgc-history-row{cursor:pointer;height:26px;box-sizing:border-box}
+.dshgc-graph{flex:none;display:block}
+.dshgc-toolbar-history{flex-wrap:wrap;row-gap:4px}
+.dshgc-filter-input{height:26px;min-width:0;padding:0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px}
+.dshgc-filter-input:focus{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-1px}
+.dshgc-filter-search{flex:0 1 150px}
+.dshgc-filter{display:inline-flex;align-items:center;gap:2px;min-width:0}
+.dshgc-filter-clear{flex:none;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
+.dshgc-filter-clear:hover{background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}
+.dshgc-filter-search::-webkit-search-cancel-button{display:none}
+.dshgc-select-placeholder{color:var(--dsw-alias-label-tertiary)}
+.dshgc-select-button{display:inline-flex;align-items:center;gap:6px;justify-content:space-between;cursor:pointer;text-align:left}
+.dshgc-select-button-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dshgc-select-button-open{border-color:var(--dsw-alias-brand-primary)}
+.dshgc-select-arrow{flex:none;width:0;height:0;border-left:4px solid transparent;border-right:4px solid transparent;border-top:5px solid currentColor}
+.dshgc-toolbar-history .dshgc-select-tight{flex:0 1 auto;max-width:130px}
+.dshgc-toolbar-history .dshgc-filter-input:not(.dshgc-filter-search){flex:0 1 110px}
+.dshgc-history-hash{flex:none;font-family:var(--dsh-font-family-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12px;color:var(--dsw-alias-brand-primary)}
+.dshgc-history-subject{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--dsw-alias-label-primary)}
+.dshgc-history-meta{flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}
+.dshgc-history-note{padding:8px 10px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.dshgc-history-error{color:var(--dsw-alias-state-error-primary)}
+.dshgc-history-more{margin:6px 10px}
+.dshgc-history-back{flex:none;align-self:flex-start;margin:4px 8px 0;padding:2px 6px;border:0;background:transparent;color:var(--dsw-alias-brand-primary);font-size:12px;cursor:pointer}
+.dshgc-history-back:hover{text-decoration:underline}
+.dshgc-commitdetail{display:flex;flex-direction:column;gap:8px;padding:10px 12px;overflow:auto;min-height:0}
+.dshgc-commitdetail-head{display:flex;align-items:center;gap:8px}
+.dshgc-commitdetail-meta{font-size:11px;color:var(--dsw-alias-label-tertiary)}
+.dshgc-commitdetail-subject{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.dshgc-commitdetail-body{margin:0;font-family:inherit;font-size:12px;color:var(--dsw-alias-label-secondary);white-space:pre-wrap}
+.dshgc-commitdetail-files{display:flex;flex-direction:column;gap:2px;padding-top:6px;border-top:1px solid var(--dsw-alias-border-l1)}
+.dshgc-commitfile{display:flex;align-items:center;gap:8px;min-width:0;padding:3px 6px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font-size:12px;text-align:left;cursor:pointer}
+.dshgc-commitfile:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dshgc-commitfile .dshgc-path{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dshgc-danger{height:28px;padding:0 14px;border:0;border-radius:7px;background:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-label-primary-foreground);font-size:13px;cursor:pointer}
 .dshgc-secondary{height:28px;padding:0 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary);font-size:13px;cursor:pointer}
 .dshgc-secondary:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
