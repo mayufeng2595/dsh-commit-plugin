@@ -63,14 +63,21 @@ The panel in practice — the file list and the two-pane diff:
    `HEAD`, staged-but-uncommitted additions are removed, and untracked files are deleted. It asks
    for confirmation first; this cannot be undone.
 8. The gear popover toggles auto-refresh and whether a freshly opened project starts with everything
-   checked, and picks how **更新项目** pulls (merge, rebase, or fast-forward only). **File diff
-   location** decides where the diff opens: **In the commit page** (the default) is the panel's own
-   two-pane preview; **In the sidebar** opens the comparison as a "File Diff" tab in DSH's right
-   sidebar; **In a floating window** floats it into a draggable, resizable in-page window that can be
-   docked back at any time. When the panel itself already lives in the right sidebar, the sidebar
-   option reads **Open a new sidebar tab**: the diff tab shares the panel's pane, and the tab strip
-   switches between them. With an external location the file list owns the whole panel, and clicking
-   a file — or a commit in the history — opens or updates the comparison there; click-to-edit,
+   checked, and picks how **更新项目** pulls (merge, rebase, or fast-forward only). **Panel
+   location** moves the commit panel itself between the tab above the conversation and the right
+   sidebar, synced live with the plugin-page card and applied immediately. **File diff
+   location** decides where the diff opens: **Inline** (the default) is the panel's own
+   two-pane preview; **Sidebar** opens the comparison as a "File Diff" tab in DSH's right
+   sidebar; **Float** floats it into a draggable, resizable in-page window that opens
+   centred at about 72% of the viewport, keeps whatever size you drag it to, and can be
+   docked back at any time. The comparison area's top-right corner also carries a three-way icon
+   switch that marks the current layout in the brand colour, shows each seat's full name on hover,
+   and switches it in one click, synced with this setting; the float's own dock button duplicates it
+   and is hidden, and the switcher moves up beside the header's close (X) button. When the panel itself already lives in the right sidebar,
+   the diff tab shares the panel's pane, and the tab strip switches between them. With an external location the changed-file list owns the whole panel, and
+   clicking a file opens or updates the comparison there. In the history view, clicking a commit
+   always keeps its message and changed files in the panel's right column — clicking a file there
+   is what opens the external comparison; click-to-edit,
    autosave and the change rails work exactly as inline, and a successful commit closes the external
    diff. On a DSH build without a right sidebar the external options are disabled and the diff stays
    inline. This setting lives in the browser and applies immediately.
@@ -96,7 +103,8 @@ The panel in practice — the file list and the two-pane diff:
     (200 by default, **load more** appends 100 at a time). Clicking a commit shows its message,
     body and changed files on the right; clicking a file shows that commit's own two-pane diff —
     read-only, with the panes labelled by the parent's and the commit's short hashes, and **back to
-    the commit** returns to the file list. The commit list carries a branch graph on its left: lanes,
+    the commit** returns to the file list (an external comparison window has no such button — just
+    close it). The commit list carries a branch graph on its left: lanes,
     dots and merge/fork connectors. The history toolbar is the IDE's filter row — text-or-hash search
     (over the loaded commits), branch, user, date (today / last 7 / 30 days) and path (applied on Enter
     or blur). The branch filter is the same popup as the header's **current branch** pill: search box,
@@ -109,8 +117,8 @@ The panel in practice — the file list and the two-pane diff:
     five filters (search, branch, user, date, path) grows an **×** beside it while it holds a value,
     clearing it in one click. Entering the history view always resets the branch filter to unselected.
     The history stays reachable with a clean working tree, and reloads itself after a
-    successful pull, merge, or similar operation. The commit detail and the commit diff follow
-     **File diff location** too.
+    successful pull, merge, or similar operation. The commit diff follows **File diff location**
+    too; the commit detail itself always stays in the panel.
 
 The history view in practice — branch graph, log filters and a commit's diff:
 
@@ -130,7 +138,8 @@ instead of guessing.
 
 **Where the panel sits is a GUI setting.** The plugin's card in the 插件 panel (侧边栏 **插件** →
 **已安装** → **Git 提交**) carries a **Git 提交面板** section: a 面板位置 switch between 对话顶部
-标签页 and 右侧边栏, and a **恢复插件配置** button that drops the override and falls back to the
+标签页 and 右侧边栏 (the panel's gear popover carries the same switch above **File diff location**,
+synced live), and a **恢复插件配置** button that drops the override and falls back to the
 `placement` default below. The switch writes into the active profile's patch
 (`~/.dsh/profiles/<profile>/cordis.patch.yml`) as a `config` block on the `git-commit` row, so it
 survives restarts, and every open window follows it live with no reload and no restart.

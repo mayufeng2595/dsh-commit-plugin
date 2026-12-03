@@ -191,8 +191,36 @@ window.__ModuleLoader__.load({
     let diffSeatController = null
     /** Components watching the controller's arrival and departure. */
     const diffSeatListeners = new Set()
+    /** The entry's configuration form, null until the settings service arrives
+     *  (and on builds without it); the gear popover writes 面板位置 through it. */
+    let placementForm = null
+    /** Components watching the form's arrival and departure. */
+    const placementFormListeners = new Set()
+
+    /**
+     * Publish the configuration form (or its loss) to mounted panels.
+     * @param {object | null} form - the entry's settings scope.
+     */
+    function setPlacementForm(form) {
+      placementForm = form ?? null
+      for (const listener of [...placementFormListeners]) listener()
+    }
+
+    /**
+     * Watch the configuration form's availability.
+     * @param {function} listener - called on every change.
+     * @returns {function} unsubscriber.
+     */
+    function subscribePlacementForm(listener) {
+      placementFormListeners.add(listener)
+      return () => placementFormListeners.delete(listener)
+    }
     /** Mounted diff tabs watching for their content going stale. */
     const diffStaleListeners = new Set()
+    /** Live seat reports from mounted diff tab bodies: tab id -> floats? */
+    const diffSeatReports = new Map()
+    /** Marker: this browser already seated a diff float at the comfortable size. */
+    const FLOAT_SIZED_KEY = 'dsh-git-commit.float-sized.v1'
 
     /**
      * Publish the right-sidebar controller (or its loss) to mounted views.
@@ -258,25 +286,142 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * The 文件比对位置 options, whose middle seat reads differently once the
-     * panel itself lives in the sidebar: there the diff opens as a new tab
-     * beside the panel instead of revealing the column.
-     * @param {'tab' | 'sidebar'} seat - where the commit panel is mounted.
+     * The 文件比对位置 options, named the same short seats as the corner
+     * switcher so the popover and the switcher read alike.
      * @returns {Array<{ value: string, label: string }>} value and locale key.
      */
-    function diffPlacementOptions(seat) {
+    function diffPlacementOptions() {
       return [
-        { value: 'inline', label: 'settings.diffPlacement.inline' },
-        { value: 'sidebar', label: seat === 'sidebar' ? 'settings.diffPlacement.sidebarNew' : 'settings.diffPlacement.sidebar' },
-        { value: 'float', label: 'settings.diffPlacement.float' },
+        { value: 'inline', label: 'seat.inline' },
+        { value: 'sidebar', label: 'seat.sidebar' },
+        { value: 'float', label: 'seat.float' },
       ]
+    }
+
+    /**
+     * The 面板位置 options the gear popover offers: the sidebar seat needs the
+     * right-sidebar services, exactly like the external diff seats.
+     * @param {boolean} seatReady - whether the right-sidebar services exist.
+     * @returns {Array<{ value: string, label: string, disabled: boolean }>} value, locale key, availability.
+     */
+    function panelPlacementOptions(seatReady) {
+      return [
+        { value: 'tab', label: 'card.placement.tab', disabled: false },
+        { value: 'sidebar', label: 'card.placement.sidebar', disabled: seatReady !== true },
+      ]
+    }
+
+    /**
+     * The three-way 文件比对位置 switcher for the comparison area's top-right
+     * corner: one icon per seat, the current one marked, each naming itself on
+     * hover. A choice goes through the same prefs channel as the gear popover,
+     * so the panel and every open diff tab re-seat together and the setting
+     * stays in sync.
+     * @param {object} view - placement, seat availability, writer, translator.
+     * @param {string} view.placement - the current 文件比对位置 value.
+     * @param {boolean} view.seatReady - whether the external seats exist.
+     * @param {function} [view.onChange] - writes the new placement; absent hides the switcher.
+     * @param {function} view.t - translate this plugin's dictionary.
+     * @returns {React.ReactNode | null} the switcher, or null without a writer.
+     */
+    function renderSeatSwitcher({ placement, seatReady, onChange, t }) {
+      if (typeof onChange !== 'function') return null
+      const options = [
+        { value: 'inline', icon: SeatInlineIcon, label: 'settings.diffPlacement.inline', disabled: false },
+        { value: 'sidebar', icon: SeatSidebarIcon, label: 'settings.diffPlacement.sidebar', disabled: seatReady !== true },
+        { value: 'float', icon: SeatFloatIcon, label: 'settings.diffPlacement.float', disabled: seatReady !== true },
+      ]
+      return h('div', { className: 'dshgc-seatseg', role: 'radiogroup', 'aria-label': t('settings.diffPlacement') },
+        ...options.map(option => h('button', {
+          key: option.value,
+          type: 'button',
+          role: 'radio',
+          'aria-checked': placement === option.value,
+          'aria-label': t(option.label),
+          title: t(option.label),
+          'data-tip': t(option.label),
+          disabled: option.disabled,
+          className: `dshgc-seatseg-btn dshgc-tip${placement === option.value ? ' dshgc-seatseg-btn-on' : ''}`,
+          // In a float the switcher sits in the header's drag grip; a press on a
+          // seat must not start moving the window.
+          onPointerDown: event => event.stopPropagation(),
+          onClick: () => { if (placement !== option.value) onChange(option.value) },
+        }, option.icon())),
+      )
+    }
+
+    /**
+     * A comfortable rectangle for the diff float: most of the viewport,
+     * centred, instead of the host's small 380×300 cascade default.
+     * @returns {{x: number, y: number, width: number, height: number}} the panel rectangle.
+     */
+    function diffFloatRect() {
+      const vw = Math.max(window.innerWidth || 0, 320)
+      const vh = Math.max(window.innerHeight || 0, 240)
+      const width = Math.min(Math.max(Math.round(vw * 0.72), 560), vw - 48)
+      const height = Math.min(Math.max(Math.round(vh * 0.78), 420), vh - 48)
+      return {
+        x: Math.max(8, Math.round((vw - width) / 2)),
+        y: Math.max(8, Math.round((vh - height) / 2)),
+        width,
+        height,
+      }
+    }
+
+    /**
+     * Whether this session's diff float already got the comfortable size.
+     * Old builds floated the diff at the host's small default; the marker lets
+     * the first open after the upgrade re-seat that window once, while every
+     * later open keeps whatever size the user dragged it to. Rectangles are
+     * per-session layout state, so the marker is scoped the same way.
+     * @param {string} sessionId - the session whose float is being sized.
+     * @returns {boolean} true once a sized float has landed (or storage is unavailable).
+     */
+    function floatSized(sessionId) {
+      try { return window.localStorage.getItem(`${FLOAT_SIZED_KEY}.${sessionId ?? ''}`) !== null } catch { return true }
+    }
+
+    /**
+     * Remember that a comfortably sized diff float has landed.
+     * @param {string} sessionId - the session whose float was sized.
+     */
+    function markFloatSized(sessionId) {
+      try { window.localStorage.setItem(`${FLOAT_SIZED_KEY}.${sessionId ?? ''}`, '1') } catch { /* storage can be unavailable */ }
+    }
+
+    /**
+     * The session currently on screen, '' when none is.
+     * @param {object | null} controller - the `sidebarRight` service.
+     * @returns {string} the on-screen session id.
+     */
+    function seatSessionId(controller) {
+      try { return controller?.mounted?.getSnapshot?.() ?? '' } catch { return '' }
+    }
+
+    /**
+     * The on-screen session's diff tab from the controller's open-tab inventory.
+     * @param {object} controller - the `sidebarRight` service.
+     * @returns {object | null} the tab metadata, or null when none is open.
+     */
+    function findDiffTabRecord(controller) {
+      try {
+        const sessionId = seatSessionId(controller)
+        if (sessionId === '') return null
+        const tabs = controller.openTabs?.getSnapshot?.()
+        if (!Array.isArray(tabs)) return null
+        return tabs.find(tab => tab.kind === DIFF_TAB_ID && tab.sessionId === sessionId) ?? null
+      } catch {
+        return null
+      }
     }
 
     /**
      * Open (or reveal) the external diff tab with one file's or commit's
      * parameters. The resource address deduplicates across docked panes and
-     * floating windows, and `destination` seats it natively: a float leaves the
-     * column as it is, a docked open reveals the column without splitting.
+     * floating windows alike. A float the user already has keeps its rectangle;
+     * a new or docked tab is floated at the comfortable size, which the host
+     * only accepts while floating a docked tab — so it is seated docked first
+     * and the column is put back the way it was, all in one turn.
      * @param {object | null} controller - the `sidebarRight` service.
      * @param {string} address - the diff view's resource address.
      * @param {object} params - navigation payload for the diff body.
@@ -286,7 +431,34 @@ window.__ModuleLoader__.load({
     function sendDiffToSeat(controller, address, params, wantFloat) {
       if (controller === null || controller === undefined) return false
       try {
-        controller.openResource(address, { params, destination: wantFloat ? 'float' : 'sidebar' })
+        if (!wantFloat) {
+          controller.openResource(address, { params, destination: 'sidebar' })
+          return true
+        }
+        const seatable = typeof controller.isExpanded === 'function'
+          && typeof controller.active === 'function'
+          && typeof controller.float === 'function'
+        const sessionId = seatSessionId(controller)
+        const existing = seatable ? findDiffTabRecord(controller) : null
+        const floats = existing === null ? undefined : diffSeatReports.get(existing.tabId)
+        // A float the body positively reports keeps its rectangle — the user
+        // may have dragged it to a size of their own. Only a window this build
+        // has not sized yet (the old small default) is re-seated once. A missing
+        // report means the tab is docked and inactive (its body unmounted), so
+        // it goes through the sized dance too — revealing it straight to a float
+        // would hand it the host's small default rectangle.
+        if (!seatable || (existing !== null && floats === true && floatSized(sessionId))) {
+          controller.openResource(address, { params, destination: 'float' })
+          return true
+        }
+        const wasExpanded = controller.isExpanded()
+        controller.openResource(address, { params, destination: 'sidebar' })
+        const opened = controller.active()
+        if (opened !== undefined && opened !== null) controller.float(opened.id, diffFloatRect())
+        if (!wasExpanded && controller.isExpanded() && typeof controller.toggleExpanded === 'function') {
+          controller.toggleExpanded()
+        }
+        markFloatSized(sessionId)
         return true
       } catch {
         return false
@@ -325,8 +497,10 @@ window.__ModuleLoader__.load({
       'settings.diffPlacement': '文件比对位置',
       'settings.diffPlacement.inline': '提交页面展示',
       'settings.diffPlacement.sidebar': '侧边栏展示',
-      'settings.diffPlacement.sidebarNew': '打开新的侧边栏',
       'settings.diffPlacement.float': '独立窗口展示',
+      'seat.inline': '页内',
+      'seat.sidebar': '侧边栏',
+      'seat.float': '浮窗',
       'diff.tabTitle': '文件比对',
       'header.project': '项目',
       'header.branch': '当前分支',
@@ -558,8 +732,10 @@ window.__ModuleLoader__.load({
       'settings.diffPlacement': 'File diff location',
       'settings.diffPlacement.inline': 'In the commit page',
       'settings.diffPlacement.sidebar': 'In the sidebar',
-      'settings.diffPlacement.sidebarNew': 'Open a new sidebar tab',
       'settings.diffPlacement.float': 'In a floating window',
+      'seat.inline': 'Inline',
+      'seat.sidebar': 'Sidebar',
+      'seat.float': 'Float',
       'diff.tabTitle': 'File Diff',
       'header.project': 'Project',
       'header.branch': 'Branch',
@@ -1449,11 +1625,36 @@ window.__ModuleLoader__.load({
       flushSaveRef.current = flushSave
       const [draftCwd, setDraftCwd] = useState('')
       const [prefs, setPrefs] = useState(readPrefs)
+      const prefsRef = useRef(prefs)
+      prefsRef.current = prefs
+      // Every write — this panel's controls or a diff tab's seat switcher —
+      // lands through writePrefs; the subscription keeps this state in step.
+      useEffect(() => subscribePrefs(next => setPrefs(next)), [])
       /** Which seat this panel instance is mounted into (the wrapper says so). */
       const seat = props.seat === 'sidebar' ? 'sidebar' : 'tab'
       /** Whether the right-sidebar services exist to host an external diff. */
       const [diffSeatReady, setDiffSeatReady] = useState(diffSeatController !== null)
       useEffect(() => subscribeDiffSeat(() => setDiffSeatReady(diffSeatController !== null)), [])
+      /** The settings form behind 面板位置, live once the settings service arrives. */
+      const [placementFormReady, setPlacementFormReady] = useState(placementForm !== null)
+      useEffect(() => subscribePlacementForm(() => setPlacementFormReady(placementForm !== null)), [])
+      // The callbacks re-key on the form's arrival so the store subscription
+      // is established (or dropped) the moment the service appears or goes.
+      const subscribePlacement = useCallback(listener => (
+        placementForm === null ? () => {} : placementForm.subscribe(listener)
+      ), [placementFormReady])
+      const readPlacementForm = useCallback(() => (
+        placementForm === null ? null : placementForm.getSnapshot()
+      ), [placementFormReady])
+      const placementSnapshot = useSyncExternalStore(subscribePlacement, readPlacementForm, readPlacementForm)
+      /** Placement a popover write is crossing the wire, or '' once none is. */
+      const [placementPending, setPlacementPending] = useState('')
+      /** Whether the popover can offer 面板位置, and what its select shows. */
+      const placementReady = placementSnapshot !== null && placementSnapshot.status === 'ready'
+      const placementShown = placementPending !== ''
+        ? placementPending
+        : placementSnapshot?.value?.placement === 'sidebar' ? 'sidebar' : 'tab'
+      const placementDisabled = placementSnapshot?.writable === false || placementPending !== ''
       /** The diff lives outside the panel: the inline preview column stands down. */
       const externalDiff = prefs.diffPlacement !== 'inline' && diffSeatReady
       const externalDiffRef = useRef(externalDiff)
@@ -1778,7 +1979,9 @@ window.__ModuleLoader__.load({
       }, [cwd, t])
 
       /**
-       * Select one commit and read its message and changed files.
+       * Select one commit and read its message and changed files. The detail
+       * always stays in the panel's own column, whatever 文件比对位置 says;
+       * only a clicked file's diff leaves for the external seat.
        * @param {string} hash - the commit's short hash.
        */
       const openCommit = useCallback(async (hash) => {
@@ -1788,11 +1991,6 @@ window.__ModuleLoader__.load({
         setHistoryHash(hash)
         setPreview(null)
         setSelectedPath('')
-        if (externalDiff) {
-          setCommitDetail(null)
-          routeDiff({ mode: 'commit', cwd, hash })
-          return
-        }
         setCommitDetail({ loading: true, hash })
         try {
           const data = await api('show', { cwd, hash })
@@ -1802,7 +2000,7 @@ window.__ModuleLoader__.load({
           if (detailTokenRef.current !== token) return
           setCommitDetail({ loading: false, hash, error: errorText(t, error) })
         }
-      }, [cwd, t, externalDiff, routeDiff])
+      }, [cwd, t])
 
       /**
        * Show one file's change inside the selected commit, read-only.
@@ -1861,7 +2059,6 @@ window.__ModuleLoader__.load({
           return
         }
         setPreview(null)
-        setCommitDetail(null)
         if (!externalDiff) return
         if (selectedPath !== '') {
           if (historyOpen) {
@@ -1872,7 +2069,8 @@ window.__ModuleLoader__.load({
             routeDiff({ mode: 'file', cwd, path: selectedPath, origPath: file?.origPath ?? null })
           }
         } else if (historyOpen && historyHash !== '') {
-          routeDiff({ mode: 'commit', cwd, hash: historyHash })
+          // The commit detail stays in the panel's own column in every seat.
+          void openCommit(historyHash)
         }
       }, [prefs.diffPlacement, externalDiff, flushSave, selectedPath, historyOpen, historyHash, commitDetail, files, cwd, openPreview, openCommit, openCommitFile, routeDiff])
 
@@ -2726,11 +2924,7 @@ window.__ModuleLoader__.load({
       }, [files])
 
       const updatePref = useCallback((field, value) => {
-        setPrefs(previous => {
-          const next = { ...previous, [field]: value }
-          writePrefs(next)
-          return next
-        })
+        writePrefs({ ...prefsRef.current, [field]: value })
       }, [])
 
       const onKeyDown = useCallback((event) => {
@@ -2886,6 +3080,27 @@ window.__ModuleLoader__.load({
                   h('option', { value: 'ff-only' }, t('settings.update.ffOnly')),
                 ),
               ),
+              placementReady ? h('label', { className: 'dshgc-pref dshgc-pref-row' },
+                h('span', null, t('card.placement')),
+                h('select', {
+                  className: 'dshgc-select dshgc-select-tight',
+                  value: placementShown,
+                  'aria-label': t('card.placement'),
+                  disabled: placementDisabled,
+                  onChange: event => {
+                    const value = event.target.value
+                    if (placementForm === null || value === placementShown || placementDisabled) return
+                    setPlacementPending(value)
+                    void placementForm.set('placement', value).finally(() => setPlacementPending(''))
+                  },
+                },
+                  ...panelPlacementOptions(diffSeatReady).map(option => h('option', {
+                    key: option.value,
+                    value: option.value,
+                    disabled: option.disabled,
+                  }, t(option.label))),
+                ),
+              ) : null,
               h('label', { className: 'dshgc-pref dshgc-pref-row' },
                 h('span', null, t('settings.diffPlacement')),
                 h('select', {
@@ -2897,7 +3112,7 @@ window.__ModuleLoader__.load({
                   // The middle seat reads differently once the panel itself is
                   // a sidebar tab; without the sidebar services only the inline
                   // seat can actually be offered.
-                  ...diffPlacementOptions(seat).map(option => h('option', {
+                  ...diffPlacementOptions().map(option => h('option', {
                     key: option.value,
                     value: option.value,
                     disabled: option.value !== 'inline' && !diffSeatReady,
@@ -3077,6 +3292,8 @@ window.__ModuleLoader__.load({
           groupByDir, collapsedDirs, toggleDir, busy, initRepository, retry: () => { void refresh() },
           collapsedSections, toggleSectionCollapse,
           selectedPath, preview, openPreview, externalDiff,
+          seatPlacement: prefs.diffPlacement, seatReady: diffSeatReady,
+          onSeatChange: value => updatePref('diffPlacement', value),
           historyOpen, history, historyHash, historyQuery, commitDetail, openCommit, openCommitFile, closeCommitFile, loadHistory,
           splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
           listWidth, splitRef, startListDrag,
@@ -3204,6 +3421,7 @@ window.__ModuleLoader__.load({
         selectedPath, preview, openPreview, historyOpen, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef,
         startSplitDrag, syncPaneScroll, listWidth, splitRef, startListDrag,
         saveState, editBodyRef, editGutterRef, onEditInput, externalDiff,
+        seatPlacement, seatReady, onSeatChange,
       } = view
       if (cwd === '') {
         return emptyState(t('empty.noProject.title'), t('empty.noProject.body'))
@@ -3236,7 +3454,8 @@ window.__ModuleLoader__.load({
         )
       }
       // The history view replaces the working-tree list, and stays reachable
-      // even when the tree is clean.
+      // even when the tree is clean. Its right column never leaves the panel:
+      // the external seat takes file diffs, not the commit detail.
       if (historyOpen === true) return renderHistory(view)
       if (files.length === 0) {
         return emptyState(t('empty.clean.title'), t('empty.clean.body'))
@@ -3362,6 +3581,7 @@ window.__ModuleLoader__.load({
       if (externalDiff === true) {
         return h('div', { className: 'dshgc-split dshgc-solo' }, listColumn)
       }
+      const seatSwitcher = renderSeatSwitcher({ placement: seatPlacement, seatReady, onChange: onSeatChange, t })
       return h('div', {
         className: 'dshgc-split',
         ref: splitRef,
@@ -3376,16 +3596,19 @@ window.__ModuleLoader__.load({
           title: t('list.resize'),
           onMouseDown: startListDrag,
         }),
-        h('div', { className: 'dshgc-previewcol' }, renderPreview({
-          preview, t, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
-          saveState, editBodyRef, editGutterRef, onEditInput,
-        })),
+        h('div', { className: 'dshgc-previewcol' },
+          seatSwitcher === null ? null : h('div', { className: 'dshgc-colhead' }, seatSwitcher),
+          renderPreview({
+            preview, t, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
+            saveState, editBodyRef, editGutterRef, onEditInput,
+          })),
       )
     }
 
     /**
      * The history view: commits on the left, the selected commit's message and
      * files on the right, and a clicked file's read-only diff in their place.
+     * The right column never leaves the panel, whatever 文件比对位置 says.
      * @param {object} view - history state, detail state, and preview plumbing.
      * @returns {React.ReactNode} the split body.
      */
@@ -3469,7 +3692,8 @@ window.__ModuleLoader__.load({
       const {
         t, history, historyHash, historyQuery, commitDetail, preview, openCommit, openCommitFile, closeCommitFile, loadHistory,
         splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
-        listWidth, splitRef, startListDrag, saveState, editBodyRef, editGutterRef, onEditInput, externalDiff,
+        listWidth, splitRef, startListDrag, saveState, editBodyRef, editGutterRef, onEditInput,
+        seatPlacement, seatReady, onSeatChange,
       } = view
       const allCommits = Array.isArray(history?.commits) ? history.commits : []
       const needle = typeof historyQuery === 'string' ? historyQuery.trim().toLowerCase() : ''
@@ -3515,30 +3739,32 @@ window.__ModuleLoader__.load({
         ),
       )
       let right
+      const seatSwitcher = renderSeatSwitcher({ placement: seatPlacement, seatReady, onChange: onSeatChange, t })
+      const seatHead = seatSwitcher === null ? null : h('div', { className: 'dshgc-colhead' }, seatSwitcher)
+      const col = (...children) => h('div', { className: 'dshgc-previewcol' }, seatHead, ...children)
       if (preview !== null && preview !== undefined) {
         right = h('div', { className: 'dshgc-previewcol' },
-          h('button', { type: 'button', className: 'dshgc-history-back', onClick: closeCommitFile }, `← ${t('history.back')}`),
+          h('div', { className: 'dshgc-colhead' },
+            h('button', { type: 'button', className: 'dshgc-history-back', onClick: closeCommitFile }, `← ${t('history.back')}`),
+            seatSwitcher,
+          ),
           renderPreview({
             preview, t, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
             saveState, editBodyRef, editGutterRef, onEditInput,
           }),
         )
       } else if (commitDetail === null || commitDetail === undefined) {
-        right = h('div', { className: 'dshgc-previewcol' }, h('div', { className: 'dshgc-preview-empty' }, t('history.hint')))
+        right = col(h('div', { className: 'dshgc-preview-empty' }, t('history.hint')))
       } else if (commitDetail.loading === true) {
-        right = h('div', { className: 'dshgc-previewcol' }, h('div', { className: 'dshgc-preview-empty' }, h('span', { className: 'dshgc-spinner' })))
+        right = col(h('div', { className: 'dshgc-preview-empty' }, h('span', { className: 'dshgc-spinner' })))
       } else if (commitDetail.error !== undefined) {
-        right = h('div', { className: 'dshgc-previewcol' }, h('div', { className: 'dshgc-preview-empty dshgc-preview-error' }, commitDetail.error))
+        right = col(h('div', { className: 'dshgc-preview-empty dshgc-preview-error' }, commitDetail.error))
       } else {
         const detail = commitDetail.data
-        right = h('div', { className: 'dshgc-previewcol' },
-          renderCommitDetail({ detail, t, onOpenFile: entry => { void openCommitFile(detail.hash, entry) } }),
-        )
+        right = col(renderCommitDetail({ detail, t, onOpenFile: entry => { void openCommitFile(detail.hash, entry) } }))
       }
-      // The external diff seat owns the right column; the log owns the body.
-      if (externalDiff === true) {
-        return h('div', { className: 'dshgc-split dshgc-solo' }, list)
-      }
+      // The right column always stays in the panel: the external seat takes
+      // file diffs, never the commit detail, so the log keeps its split.
       return h('div', {
         className: 'dshgc-split',
         ref: splitRef,
@@ -3621,6 +3847,9 @@ window.__ModuleLoader__.load({
       const [detail, setDetail] = useState(null)
       const [notice, setNotice] = useState(null)
       const [reloadTick, setReloadTick] = useState(0)
+      /** The live 文件比对位置, so the corner switcher marks the current seat. */
+      const [seatPlacement, setSeatPlacement] = useState(() => readPrefs().diffPlacement)
+      useEffect(() => subscribePrefs(next => setSeatPlacement(next.diffPlacement)), [])
       const draggingRef = useRef(false)
       const showDiffError = useCallback(text => setNotice({ kind: 'error', text }), [])
       const {
@@ -3673,6 +3902,12 @@ window.__ModuleLoader__.load({
       const paramsRef = useRef(params)
       paramsRef.current = params
 
+      // Report this tab's live seat so the panel can tell a floating diff
+      // (keep its rectangle) from a docked or absent one (seat it sized).
+      const panelIsFloating = info.panel.isFloating
+      useEffect(() => { diffSeatReports.set(tab.id, panelIsFloating) }, [tab.id, panelIsFloating])
+      useEffect(() => () => { diffSeatReports.delete(tab.id) }, [tab.id])
+
       // A commit landed or the panel switched project: this tab's content no
       // longer describes the tree, so it closes itself.
       useEffect(() => subscribeDiffStale(staleCwd => {
@@ -3695,7 +3930,13 @@ window.__ModuleLoader__.load({
         const current = infoRef.current
         try {
           if (next.diffPlacement === 'inline') { current.tab.actions.close(); return }
-          if (next.diffPlacement === 'float' && !current.panel.isFloating) controller.float(current.tab.id)
+          // No external seat hosts the commit detail: such a tab closes here
+          // while the panel's own column shows the detail instead.
+          if (paramsRef.current.mode === 'commit') { current.tab.actions.close(); return }
+          if (next.diffPlacement === 'float' && !current.panel.isFloating) {
+            controller.float(current.tab.id, diffFloatRect())
+            markFloatSized(seatSessionId(controller))
+          }
           else if (next.diffPlacement === 'sidebar' && current.panel.isFloating) controller.dock(current.panel.id)
         } catch { /* no session on screen to act on */ }
       }), [controller])
@@ -3718,18 +3959,25 @@ window.__ModuleLoader__.load({
               onOpenFile: entry => openHere({ mode: 'commit-file', cwd, rev: detail.data.hash, path: entry.path, origPath: entry.origPath ?? null }),
             }))
       } else {
+        // No way back to the commit detail here: the detail lives in the
+        // panel's own column, and the window's close control ends the view.
         body = h('div', { className: 'dshgc-difftab-body' },
-          mode === 'commit-file'
-            ? h('button', { type: 'button', className: 'dshgc-history-back', onClick: () => openHere({ mode: 'commit', cwd, hash: rev }) }, `← ${t('history.back')}`)
-            : null,
           renderPreview({
             preview, t, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
             saveState, editBodyRef, editGutterRef, onEditInput,
           }),
         )
       }
-      return h('div', { className: 'dshgc-root dshgc-difftab' },
+      return h('div', { className: `dshgc-root dshgc-difftab${panelIsFloating ? ' dshgc-difftab-floating' : ''}` },
         h('style', null, CSS),
+        h('div', { className: 'dshgc-colhead' },
+          renderSeatSwitcher({
+            placement: seatPlacement,
+            seatReady: controller !== null && controller !== undefined,
+            onChange: value => writePrefs({ ...readPrefs(), diffPlacement: value }),
+            t,
+          }),
+        ),
         body,
         notice !== null
           ? h('div', {
@@ -4149,6 +4397,32 @@ window.__ModuleLoader__.load({
     function CloseIcon() {
       return icon([
         h('path', { d: 'M4 4l8 8M12 4l-8 8', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
+      ])
+    }
+
+    /** Seat glyph: the diff beside the file list, inside the panel. */
+    function SeatInlineIcon() {
+      return icon([
+        h('rect', { x: 1.8, y: 2.8, width: 12.4, height: 10.4, rx: 1.5, stroke: 'currentColor', strokeWidth: 1.4 }),
+        h('line', { x1: 6.4, y1: 2.8, x2: 6.4, y2: 13.2, stroke: 'currentColor', strokeWidth: 1.4 }),
+      ])
+    }
+
+    /** Seat glyph: a page with the diff docked as the right sidebar. */
+    function SeatSidebarIcon() {
+      return icon([
+        h('rect', { x: 1.8, y: 2.8, width: 12.4, height: 10.4, rx: 1.5, stroke: 'currentColor', strokeWidth: 1.4 }),
+        h('rect', { x: 10.2, y: 2.8, width: 4, height: 10.4, fill: 'currentColor', fillOpacity: 0.28 }),
+        h('line', { x1: 10.2, y1: 2.8, x2: 10.2, y2: 13.2, stroke: 'currentColor', strokeWidth: 1.4 }),
+      ])
+    }
+
+    /** Seat glyph: the diff as a floating window over the page. */
+    function SeatFloatIcon() {
+      return icon([
+        h('path', { d: 'M2.2 6V4.3A1.5 1.5 0 0 1 3.7 2.8H12', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
+        h('rect', { x: 5.2, y: 5.4, width: 9, height: 8, rx: 1.5, stroke: 'currentColor', strokeWidth: 1.4 }),
+        h('line', { x1: 5.2, y1: 7.8, x2: 14.2, y2: 7.8, stroke: 'currentColor', strokeWidth: 1.4 }),
       ])
     }
 
@@ -5002,7 +5276,11 @@ window.__ModuleLoader__.load({
           placement = snapshot.value?.placement === 'sidebar' ? 'sidebar' : 'tab'
           settle()
         }
-        injected.effect(() => form.subscribe(sync), 'dsh-git-commit: placement changes')
+        injected.effect(() => {
+          setPlacementForm(form)
+          const off = form.subscribe(sync)
+          return () => { setPlacementForm(null); off() }
+        }, 'dsh-git-commit: placement changes')
         sync()
         registerConfigSection(injected, form)
       })
@@ -5449,6 +5727,27 @@ window.__ModuleLoader__.load({
 .dshgc-seg-btn:hover:not(:disabled){color:var(--dsw-alias-label-primary)}
 .dshgc-seg-btn:disabled{cursor:default;opacity:.6}
 .dshgc-seg-btn-on{background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-weight:500;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+/* Comparison-area head row: the seat switcher sits at its right end. */
+.dshgc-colhead{flex:none;display:flex;align-items:center;gap:8px;padding:4px 8px 0}
+.dshgc-colhead .dshgc-history-back{margin:0}
+/* The float header's own dock button duplicates the switcher's sidebar seat;
+   hide it only on floats that carry this plugin's diff body. */
+[data-dockkit-float]:has(.dshgc-difftab) [data-dockkit-float-dock]{display:none}
+/* In a float, lift the seat switcher into the host header beside the close
+   button. The host header is a 28px strip under 10px top padding, with 28px
+   icon buttons and 6px inline-end padding (so the close button's left edge sits
+   38px from the panel's right). The diff root goes static so the switcher
+   anchors to the fixed float panel and escapes the body's scroll clip. The
+   floating class is set by the tab body itself, so this needs no :has(). */
+.dshgc-root.dshgc-difftab-floating{position:static}
+.dshgc-difftab-floating .dshgc-colhead{padding:0}
+.dshgc-difftab-floating .dshgc-seatseg{position:absolute;top:10px;right:38px;height:28px;margin:0;padding:0;background:transparent;pointer-events:none;z-index:5}
+.dshgc-difftab-floating .dshgc-seatseg-btn{pointer-events:auto}
+.dshgc-seatseg{display:flex;gap:2px;align-items:center;margin-left:auto;padding:2px;border-radius:7px;background:var(--dsw-alias-bg-layer-2)}
+.dshgc-seatseg-btn{display:inline-flex;align-items:center;justify-content:center;position:relative;padding:3px 6px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;white-space:nowrap}
+.dshgc-seatseg-btn:hover:not(:disabled):not(.dshgc-seatseg-btn-on){color:var(--dsw-alias-label-primary)}
+.dshgc-seatseg-btn:disabled{cursor:default;opacity:.6}
+.dshgc-seatseg-btn-on{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-brand-primary)}
 `
 
     return {

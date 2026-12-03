@@ -54,7 +54,8 @@ function loadHelpers() {
   const names = [
     'statusLabel', 'statusCode', 'splitFiles', 'buildTree', 'pathParts', 'emptyState', 'PanelIcon', 'Chevron',
     'renderPreview', 'renderLines', 'hasWorkingTreeContent', 'renderBody', 'renderHistory', 'graphRows', 'graphCell', 'GitCommitSettingsCard',
-    'renderCommitDetail', 'diffPlacementOptions', 'sendDiffToSeat',
+    'renderCommitDetail', 'diffPlacementOptions', 'panelPlacementOptions', 'renderSeatSwitcher', 'sendDiffToSeat',
+    'diffFloatRect', 'floatSized', 'markFloatSized', 'findDiffTabRecord', 'seatSessionId',
     'diffText', 'changeBlocks', 'renderBridge',
     'BranchIcon', 'PullIcon', 'PushIcon', 'RemoteIcon', 'HistoryIcon', 'TagIcon', 'PlusIcon', 'MinusIcon',
     'matchesQuery', 'sinceForPreset', 'filterBranches', 'syncActions', 'branchActions', 'findBranch', 'submenuPlacement',
@@ -63,6 +64,7 @@ function loadHelpers() {
     'renderBranchDialog',
     'renderOpProgress',
     'CloseIcon',
+    'SeatInlineIcon', 'SeatSidebarIcon', 'SeatFloatIcon',
     'KeyIcon', 'authBlocked', 'errorText',
   ]
   const body = names.map(extractFunction).join('\n\n')
@@ -77,8 +79,17 @@ const { Component, useCallback, useEffect, useMemo, useRef, useState, useSyncExt
 }
 // The glyph helper the icon functions share.
 const icon = (paths, size) => h('svg', { width: size ?? 15, height: size ?? 15, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' }, ...paths)
+// The module constants and the browser face the diff-seat helpers read.
+const DIFF_TAB_ID = 'git-commit-diff'
+const FLOAT_SIZED_KEY = 'dsh-git-commit.float-sized.v1'
+const diffSeatReports = new Map()
+const window = {
+  innerWidth: 1440,
+  innerHeight: 900,
+  localStorage: (() => { const store = new Map(); return { getItem: key => store.has(key) ? store.get(key) : null, setItem: (key, value) => store.set(key, String(value)), removeItem: key => store.delete(key) } })(),
+}
 ${body}
-return { ${names.join(', ')} }
+return { ${names.join(', ')}, diffSeatReports, window }
 `)
   return factory(h, React, '.dshgc-card{}')
 }
@@ -1004,17 +1015,47 @@ assert.notEqual(ui.sinceForPreset('7'), ui.sinceForPreset('30'))
  * 文件比对位置: the diff can leave the panel for a sidebar tab or a
  * floating window; the inline column then stands down.
  * ------------------------------------------------------------------ */
-// The option list follows the panel's own seat: the middle option reads
-// "侧边栏展示" from the top tab and "打开新的侧边栏" from the sidebar itself.
-const tabOptions = ui.diffPlacementOptions('tab')
+// The option list names the same short seats as the corner switcher.
+const tabOptions = ui.diffPlacementOptions()
 assert.deepEqual(tabOptions.map(option => option.value), ['inline', 'sidebar', 'float'])
-assert.deepEqual(tabOptions.map(option => option.label), [
-  'settings.diffPlacement.inline', 'settings.diffPlacement.sidebar', 'settings.diffPlacement.float',
-])
-const sidebarOptions = ui.diffPlacementOptions('sidebar')
-assert.equal(sidebarOptions[1].label, 'settings.diffPlacement.sidebarNew', 'the sidebar seat offers a new tab beside the panel')
-assert.equal(sidebarOptions[0].label, 'settings.diffPlacement.inline')
-assert.equal(sidebarOptions[2].label, 'settings.diffPlacement.float')
+assert.deepEqual(tabOptions.map(option => option.label), ['seat.inline', 'seat.sidebar', 'seat.float'])
+
+// The gear popover also offers the panel's own seat, written through the same
+// settings form as the plugin-page card; the sidebar option needs the services.
+const panelOptions = ui.panelPlacementOptions(true)
+assert.deepEqual(panelOptions.map(option => option.value), ['tab', 'sidebar'])
+assert.deepEqual(panelOptions.map(option => option.label), ['card.placement.tab', 'card.placement.sidebar'])
+assert.deepEqual(panelOptions.map(option => option.disabled), [false, false])
+assert.deepEqual(ui.panelPlacementOptions(false).map(option => option.disabled), [false, true],
+  'without the right-sidebar services the sidebar seat is unavailable')
+
+// The comparison area's corner switcher offers all three diff seats as icons,
+// marks the current one, names each seat on hover, and writes through the same
+// prefs channel as the gear popover.
+const seatCalls = []
+const switcher = ui.renderSeatSwitcher({ placement: 'float', seatReady: true, onChange: value => seatCalls.push(value), t })
+const seatButtons = elements(switcher, 'button')
+const seatLabels = ['settings.diffPlacement.inline', 'settings.diffPlacement.sidebar', 'settings.diffPlacement.float']
+assert.deepEqual(seatButtons.map(button => button.props['aria-label']), seatLabels)
+assert.deepEqual(seatButtons.map(button => button.props['data-tip']), seatLabels, 'hover hints carry the full seat names')
+assert.ok(seatButtons.every(button => button.children[0].type === 'svg'), 'each seat is an icon')
+assert.deepEqual(seatButtons.map(button => button.props['aria-checked']), [false, false, true],
+  'the current seat is the selected one')
+seatButtons[0].props.onClick()
+assert.deepEqual(seatCalls, ['inline'], 'a choice writes the new placement')
+seatButtons[2].props.onClick()
+assert.deepEqual(seatCalls, ['inline'], 'clicking the current seat is a no-op')
+const offlineSwitcher = ui.renderSeatSwitcher({ placement: 'inline', seatReady: false, onChange: () => {}, t })
+assert.deepEqual(elements(offlineSwitcher, 'button').map(button => button.props.disabled), [false, true, true],
+  'without the sidebar services only the inline seat is offered')
+assert.equal(ui.renderSeatSwitcher({ placement: 'inline', seatReady: true, t }), null, 'no writer, no switcher')
+// The panel wires the switcher into both inline columns.
+const wiredTree = ui.renderBody({ ...baseView, seatPlacement: 'inline', seatReady: true, onSeatChange: () => {} })
+assert.ok(elements(wiredTree, 'div').some(node => node.props.className === 'dshgc-seatseg'),
+  'the working-tree preview column carries the switcher')
+const wiredHistory = ui.renderHistory({ ...historyView, seatPlacement: 'inline', seatReady: true, onSeatChange: () => {} })
+assert.ok(elements(wiredHistory, 'div').some(node => node.props.className === 'dshgc-seatseg'),
+  'the history right column carries the switcher')
 
 // With the diff external, the working-tree body is the list alone: no preview
 // column and no divider to drag against nothing.
@@ -1025,11 +1066,18 @@ assert.equal(elements(soloTree, 'div').filter(node => node.props.className === '
 assert.ok(elements(soloTree, 'div').some(node => node.props.className === 'dshgc-split dshgc-solo'), 'the body marks the solo layout')
 assert.equal(elements(soloTree, 'button').filter(node => node.props.className === 'dshgc-row-main').length, 2, 'every file row still opens the diff')
 
-// The history view does the same: the log owns the body.
-const soloHistory = ui.renderHistory({ ...historyView, externalDiff: true })
-assert.equal(elements(soloHistory, 'div').filter(node => node.props.className === 'dshgc-previewcol').length, 0, 'no inline detail column')
-assert.ok(elements(soloHistory, 'div').some(node => node.props.className === 'dshgc-split dshgc-solo'))
-assert.equal(elements(soloHistory, 'div').filter(node => String(node.props.className).includes('dshgc-history-row')).length, 2, 'the commit log stays')
+// No external seat hosts the commit detail: the history keeps its split and
+// the detail stays in the panel's right column, whatever 文件比对位置 says.
+// Clicking a file in the detail is what opens the external comparison.
+const externalHistory = ui.renderHistory({ ...historyView, externalDiff: true })
+assert.ok(elements(externalHistory, 'div').some(node => node.props.className === 'dshgc-split'), 'the history keeps the split with an external diff seat')
+assert.ok(elements(externalHistory, 'div').some(node => node.props.className === 'dshgc-commitdetail-subject'), 'the commit detail stays in the panel')
+assert.equal(elements(externalHistory, 'div').filter(node => String(node.props.className).includes('dshgc-history-row')).length, 2, 'the commit log stays')
+// renderBody routes the history view the same way for both external seats,
+// while the working-tree list above still goes solo.
+const externalBodyHistory = ui.renderBody({ ...historyView, externalDiff: true })
+assert.ok(elements(externalBodyHistory, 'div').some(node => node.props.className === 'dshgc-commitdetail-subject'), 'the detail stays in the panel through renderBody')
+assert.equal(elements(externalBodyHistory, 'div').some(node => node.props.className === 'dshgc-split dshgc-solo'), false, 'the history never goes solo')
 
 // The commit detail block is shared with the external tab and opens files
 // through the callback it is handed.
@@ -1062,6 +1110,72 @@ assert.deepEqual(floated.calls, [['openResource', diffAddress, { params: { mode:
 assert.equal(ui.sendDiffToSeat(null, diffAddress, {}, true), false)
 const broken = { openResource: () => { throw new Error('no session') } }
 assert.equal(ui.sendDiffToSeat(broken, diffAddress, {}, false), false)
+
+// A controller with the full layout face: a new diff float is seated docked
+// first, floated at a comfortable viewport-relative rectangle, and the column
+// is put back the way it was — the host only takes a rectangle from a docked tab.
+function fullController({ expanded = false, tabs = [] } = {}) {
+  const calls = []
+  let isExpanded = expanded
+  return {
+    calls,
+    mounted: { getSnapshot: () => 's1' },
+    openTabs: { getSnapshot: () => tabs },
+    openResource: (address, options) => {
+      calls.push(['openResource', address, options])
+      if (options?.destination === 'sidebar') isExpanded = true
+    },
+    isExpanded: () => isExpanded,
+    toggleExpanded: () => { isExpanded = !isExpanded; calls.push(['toggleExpanded']) },
+    active: () => ({ id: 'tab1' }),
+    float: (tabId, rect) => calls.push(['float', tabId, rect]),
+  }
+}
+const diffTabRecord = { sessionId: 's1', tabId: 'tab1', kind: 'git-commit-diff', contentId: 'view' }
+const seatParams = { mode: 'file', cwd: '/repo', path: 'a.ts' }
+ui.window.localStorage.removeItem('dsh-git-commit.float-sized.v1.s1')
+const fresh = fullController({ expanded: false })
+assert.equal(ui.sendDiffToSeat(fresh, diffAddress, seatParams, true), true)
+assert.deepEqual(fresh.calls[0], ['openResource', diffAddress, { params: seatParams, destination: 'sidebar' }],
+  'a new float is seated docked first, because only a docked tab takes a rectangle')
+assert.equal(fresh.calls[1][0], 'float')
+assert.equal(fresh.calls[1][1], 'tab1')
+const seatRect = fresh.calls[1][2]
+assert.ok(seatRect.width >= 560 && seatRect.width <= 1440 - 48, 'the float width is comfortable and stays on screen')
+assert.ok(seatRect.height >= 420 && seatRect.height <= 900 - 48, 'the float height is comfortable and stays on screen')
+assert.ok(seatRect.x >= 0 && seatRect.y >= 0, 'the float position stays on screen')
+assert.deepEqual(fresh.calls[2], ['toggleExpanded'], 'the collapsed column is put back after the float leaves it')
+// Once a sized float has landed, an existing floating diff keeps its rectangle:
+// the open only reveals it, never resizes what the user may have dragged.
+ui.diffSeatReports.set('tab1', true)
+const keeping = fullController({ tabs: [diffTabRecord] })
+assert.equal(ui.sendDiffToSeat(keeping, diffAddress, seatParams, true), true)
+assert.deepEqual(keeping.calls, [['openResource', diffAddress, { params: seatParams, destination: 'float' }]],
+  'a sized floating diff is revealed in place, keeping the user rectangle')
+// Before the marker exists (an upgrade from the old small default), an existing
+// floating diff is re-seated once at the comfortable size.
+ui.window.localStorage.removeItem('dsh-git-commit.float-sized.v1.s1')
+const legacy = fullController({ tabs: [diffTabRecord] })
+assert.equal(ui.sendDiffToSeat(legacy, diffAddress, seatParams, true), true)
+assert.equal(legacy.calls[0][2].destination, 'sidebar')
+assert.equal(legacy.calls[1][0], 'float')
+assert.ok(legacy.calls[1][2].width >= 560, 'the legacy small window is re-seated at the comfortable size')
+// A docked diff tab has no user float rectangle to keep: it floats sized too.
+ui.diffSeatReports.set('tab1', false)
+const redocked = fullController({ expanded: true, tabs: [diffTabRecord] })
+assert.equal(ui.sendDiffToSeat(redocked, diffAddress, seatParams, true), true)
+assert.equal(redocked.calls[0][2].destination, 'sidebar')
+assert.equal(redocked.calls[1][0], 'float')
+assert.equal(redocked.calls.length, 2, 'an already expanded column is left alone')
+// A docked tab whose body unmounted (inactive beside the panel tab in the
+// sidebar seat) has no seat report: it must still float sized, never reveal
+// straight into the host's small default rectangle.
+ui.diffSeatReports.delete('tab1')
+const unreported = fullController({ expanded: true, tabs: [diffTabRecord] })
+assert.equal(ui.sendDiffToSeat(unreported, diffAddress, seatParams, true), true)
+assert.equal(unreported.calls[0][2].destination, 'sidebar')
+assert.equal(unreported.calls[1][0], 'float')
+assert.ok(unreported.calls[1][2].width >= 560, 'a report-less docked tab floats at the comfortable size')
 
 // Every label the view asks for has to exist in both dictionaries, or an
 // English panel would fall back to Chinese text (or to the raw key).

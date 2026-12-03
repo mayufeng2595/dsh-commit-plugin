@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { dirname, join, basename } from 'node:path'
+import { join, basename } from 'node:path'
 import { apply, Config } from '../index.js'
 
 const dir = await mkdtemp(join(tmpdir(), 'dshgc-'))
@@ -230,7 +230,6 @@ console.log('SMOKE3 OK')
 
 // Fourth scenario: discovery finds nested repositories under a multi-project root.
 const dir4 = await mkdtemp(join(tmpdir(), 'dshgc4-'))
-const { mkdir } = await import('node:fs/promises')
 await mkdir(join(dir4, 'project-a'), { recursive: true })
 await mkdir(join(dir4, 'tools/helper'), { recursive: true })
 await mkdir(join(dir4, 'notes'), { recursive: true })
@@ -296,7 +295,11 @@ console.log('SMOKE DELETED OK')
 console.log('SMOKE EDIT OK')
 
 // Fifth scenario: a plain folder can be initialized into a repository.
-const dir5 = await mkdtemp(join(tmpdir(), 'dshgc5-'))
+// The project sits in its own parent: the shared system temp folder can hold
+// more directories than one discovery scan visits, hiding the new repository.
+const dir5Parent = await mkdtemp(join(tmpdir(), 'dshgc5p-'))
+const dir5 = join(dir5Parent, 'project')
+await mkdir(dir5)
 await writeFile(join(dir5, 'notes.md'), '# draft\n')
 const beforeInit = await call('status', { cwd: dir5 })
 assert.equal(beforeInit.repo, null)
@@ -316,9 +319,9 @@ await (await import('node:fs/promises')).writeFile(join(dir5, '.gitignore'), 'cu
 const reinit = await call('init', { cwd: dir5 })
 assert.equal(reinit.repo.root, initialized.repo.root)
 assert.equal(await (await import('node:fs/promises')).readFile(join(dir5, '.gitignore'), 'utf8'), 'custom\n')
-const discoverAfter = await call('discover', { cwd: dirname(dir5) })
+const discoverAfter = await call('discover', { cwd: dir5Parent })
 assert.ok(discoverAfter.repos.some(repo => repo.path.endsWith(basename(dir5)) || repo.name === basename(dir5)))
-await rm(dir5, { recursive: true, force: true })
+await rm(dir5Parent, { recursive: true, force: true })
 
 // Re-applying with `placement: sidebar` swaps the mounted route, and the answer
 // is what decides which seat the Client mounts. Any other value keeps `tab`.
