@@ -971,7 +971,7 @@ window.__ModuleLoader__.load({
      * @returns {{ autoRefresh: boolean, selectByDefault: boolean, updateStrategy: string, diffPlacement: string }} current prefs.
      */
     function readPrefs() {
-      const fallback = { autoRefresh: true, selectByDefault: true, updateStrategy: 'merge', diffPlacement: 'inline' }
+      const fallback = { autoRefresh: true, selectByDefault: true, updateStrategy: 'merge', diffPlacement: 'sidebar' }
       try {
         const raw = window.localStorage.getItem(PREFS_KEY)
         if (raw === null || raw === '') return fallback
@@ -5736,9 +5736,11 @@ window.__ModuleLoader__.load({
 /* In a float, lift the seat switcher into the host header beside the close
    button. The host header is a 28px strip under 10px top padding, with 28px
    icon buttons and 6px inline-end padding (so the close button's left edge sits
-   38px from the panel's right). The diff root goes static so the switcher
-   anchors to the fixed float panel and escapes the body's scroll clip. The
-   floating class is set by the tab body itself, so this needs no :has(). */
+   38px from the panel's right). The host wraps the tab body in a position:relative
+   scroll container that starts below that header; left positioned it would anchor
+   the switcher a header-height too low and clip it. Both that wrapper and the diff
+   root go static so the switcher anchors to the fixed float panel itself. */
+[data-dockkit-float] > div:has(.dshgc-difftab-floating){position:static}
 .dshgc-root.dshgc-difftab-floating{position:static}
 .dshgc-difftab-floating .dshgc-colhead{padding:0}
 .dshgc-difftab-floating .dshgc-seatseg{position:absolute;top:10px;right:38px;height:28px;margin:0;padding:0;background:transparent;pointer-events:none;z-index:5}

@@ -18,21 +18,7 @@ directory is there and commits on its own.
 It also exposes an optional `git_commit` agent tool. The agent's permission is deployment
 configuration: `forbid`, `confirm` (default), or `allow`.
 
-The panel is laid out like the IDE commit view: the header row carries **项目 / Project**, the
-branch pill and the change count, with the **commit history** toggle, **panel settings** (a cog) and
-refresh on the right; the toolbar row is rollback (discard the selected changes), show diff, group by
-directory and expand/collapse all, plus direct **update / push / remotes** entries; with history open
-the toolbar swaps to the IDE's log filters (search, branch, user, date, path) plus refresh history and
-hides the working-tree buttons; the footer offers **提交 / Commit** and **提交并推送 / Commit and Push**
-(the push only runs after a successful commit, and creates the upstream the first time there is
-none). Files split into **更改 / Changes** and **未进行版本管理的文件 / Unversioned Files**, and
-inside a group a directory whose only child is another directory collapses into one `src/client`
-row. The branch pill drops the same branch popup the IDE's widget shows: a search box, a row of
-commands, then **本地 / 远程 / 标签** groups, and every branch row carries a second-level menu
-(checkout, new branch, merge, rebase, compare, update, push, tracking, rename, delete). The remote
-group nests under foldable per-remote folders (e.g. `origin`), with the individual remote branches
-beneath each folder, matching the IDE's branch tree. Symbolic pointers like `origin/HEAD` are not
-branches and are not listed.
+The panel is laid out like the IDE commit view: the header carries **项目 / Project**, the branch pill and the change count, with **commit history**, **panel settings** (a cog) and refresh on the right; the toolbar offers rollback, show diff, group by directory and expand/collapse, plus direct **update / push / remotes** entries, and swaps to the IDE log filters (search, branch, user, date, path) plus refresh history when history is open. The footer offers **提交 / Commit** and **提交并推送 / Commit and Push** (the push runs only after a successful commit and creates the upstream the first time there is none). Files split into **更改 / Changes** and **未进行版本管理的文件 / Unversioned Files**, and a directory whose only child is another directory collapses into one `src/client` row. The branch pill drops the IDE's branch popup: a search box, a row of commands, **本地 / 远程 / 标签** groups, and a second-level menu per branch (checkout, new branch, merge, rebase, compare, update, push, tracking, rename, delete); the remote group nests under foldable per-remote folders (e.g. `origin`), and symbolic pointers like `origin/HEAD` are not listed.
 
 The panel in practice — the file list and the two-pane diff:
 
@@ -62,25 +48,7 @@ The panel in practice — the file list and the two-pane diff:
 7. **回滚** discards the checked files' uncommitted changes — tracked files are restored from
    `HEAD`, staged-but-uncommitted additions are removed, and untracked files are deleted. It asks
    for confirmation first; this cannot be undone.
-8. The gear popover toggles auto-refresh and whether a freshly opened project starts with everything
-   checked, and picks how **更新项目** pulls (merge, rebase, or fast-forward only). **Panel
-   location** moves the commit panel itself between the tab above the conversation and the right
-   sidebar, synced live with the plugin-page card and applied immediately. **File diff
-   location** decides where the diff opens: **Inline** (the default) is the panel's own
-   two-pane preview; **Sidebar** opens the comparison as a "File Diff" tab in DSH's right
-   sidebar; **Float** floats it into a draggable, resizable in-page window that opens
-   centred at about 72% of the viewport, keeps whatever size you drag it to, and can be
-   docked back at any time. The comparison area's top-right corner also carries a three-way icon
-   switch that marks the current layout in the brand colour, shows each seat's full name on hover,
-   and switches it in one click, synced with this setting; the float's own dock button duplicates it
-   and is hidden, and the switcher moves up beside the header's close (X) button. When the panel itself already lives in the right sidebar,
-   the diff tab shares the panel's pane, and the tab strip switches between them. With an external location the changed-file list owns the whole panel, and
-   clicking a file opens or updates the comparison there. In the history view, clicking a commit
-   always keeps its message and changed files in the panel's right column — clicking a file there
-   is what opens the external comparison; click-to-edit,
-   autosave and the change rails work exactly as inline, and a successful commit closes the external
-   diff. On a DSH build without a right sidebar the external options are disabled and the diff stays
-   inline. This setting lives in the browser and applies immediately.
+8. The gear popover toggles auto-refresh, whether a freshly opened project starts fully checked, and how **更新项目** pulls (merge, rebase, or fast-forward only). **Panel location** moves the panel between the tab above the conversation and the right sidebar, synced live with the plugin-page card and applied immediately. **File diff location** decides where the diff opens: **Inline** is the panel's own two-pane preview; **Sidebar** (the default) opens it as a "File Diff" tab in DSH's right sidebar; **Float** floats it into a draggable, resizable window that opens centred at about 72% of the viewport and keeps the size you drag it to. The comparison area's top-right three-way icon switch is synced with this setting and switches it in one click; in a float it sits beside the header's close (X) button, and when the panel itself is in the sidebar the diff tab shares its pane. With an external location the file list owns the whole panel and clicking a file opens the comparison there; in history, clicking a commit keeps its message and changed files in the panel's right column, and clicking a file there opens the external comparison. Editing and autosave work as inline, and a successful commit closes the external diff. On a DSH build without a right sidebar the external options are disabled and the diff stays inline. The setting lives in the browser and applies immediately.
 9. Everything in the branch popup runs git directly and reports its output in the notice bar:
    **更新项目** pulls with the chosen method, **抓取** fetches every remote, **推送** pushes the
    current branch and creates its upstream when it has none, **签出** switches branches, and a
@@ -99,26 +67,7 @@ The panel in practice — the file list and the two-pane diff:
 12. When a merge or rebase stops on conflicts, the panel says so in a banner under the toolbar and
     offers **继续** / **中止**. Resolving means editing the conflicted files here and committing them
     like any other change.
-13. The clock icon at the right end of the header row opens the **commit history**: the left column lists commits
-    (200 by default, **load more** appends 100 at a time). Clicking a commit shows its message,
-    body and changed files on the right; clicking a file shows that commit's own two-pane diff —
-    read-only, with the panes labelled by the parent's and the commit's short hashes, and **back to
-    the commit** returns to the file list (an external comparison window has no such button — just
-    close it). The commit list carries a branch graph on its left: lanes,
-    dots and merge/fork connectors. The history toolbar is the IDE's filter row — text-or-hash search
-    (over the loaded commits), branch, user, date (today / last 7 / 30 days) and path (applied on Enter
-    or blur). The branch filter is the same popup as the header's **current branch** pill: search box,
-    local / remote groups, foldable remote folders, and a **current branch** row on top. It starts
-    **unselected**, listing commits from every branch; the picked row carries a ✓ and clicking it
-    again clears the selection. Closed, the branch filter wears the same box as the user / date
-    selects (grey placeholder, right arrow) and shows a ✓ while a ref is picked; open, it drops the
-    branch popup. The user / date dropdowns list no "all" entry: their grey placeholder is the
-    unselected state (= all). Each of the
-    five filters (search, branch, user, date, path) grows an **×** beside it while it holds a value,
-    clearing it in one click. Entering the history view always resets the branch filter to unselected.
-    The history stays reachable with a clean working tree, and reloads itself after a
-    successful pull, merge, or similar operation. The commit diff follows **File diff location**
-    too; the commit detail itself always stays in the panel.
+13. The clock icon at the right end of the header opens the **commit history**: the left column lists commits (200 by default, **load more** appends 100 at a time) with a branch graph (lanes, dots, merge/fork connectors); clicking a commit shows its message, body and changed files, and clicking a file shows that commit's read-only two-pane diff (panes labelled by the parent's and the commit's short hashes, **back to the commit** returns to the file list). The history toolbar is the IDE filter row — text-or-hash search, branch, user, date (today / last 7 / 30 days) and path — each growing an **×** to clear it while it holds a value. The branch filter reuses the branch popup (search, local/remote groups, foldable remote folders) and starts **unselected** (every branch); the picked row carries a ✓ and clicking it again clears it, while the user/date dropdowns' grey placeholder is the unselected state (= all). Entering history always resets the filters. History stays reachable with a clean working tree and reloads after a successful pull or merge. The commit detail and diff follow **File diff location**.
 
 The history view in practice — branch graph, log filters and a commit's diff:
 
