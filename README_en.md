@@ -18,7 +18,7 @@ directory is there and commits on its own.
 It also exposes an optional `git_commit` agent tool. The agent's permission is deployment
 configuration: `forbid`, `confirm` (default), or `allow`.
 
-The panel is laid out like the IDE commit view: the header carries **项目 / Project**, the branch pill and the change count, with **commit history**, **panel settings** (a cog) and refresh on the right; the toolbar offers rollback, show diff, group by directory and expand/collapse, plus direct **update / push / remotes** entries, and swaps to the IDE log filters (search, branch, user, date, path) plus refresh history when history is open. The footer offers **提交 / Commit** and **提交并推送 / Commit and Push** (the push runs only after a successful commit and creates the upstream the first time there is none). Files split into **更改 / Changes** and **未进行版本管理的文件 / Unversioned Files**, and a directory whose only child is another directory collapses into one `src/client` row. The branch pill drops the IDE's branch popup: a search box, a row of commands, **本地 / 远程 / 标签** groups, and a second-level menu per branch (checkout, new branch, merge, rebase, compare, update, push, tracking, rename, delete); the remote group nests under foldable per-remote folders (e.g. `origin`), and symbolic pointers like `origin/HEAD` are not listed.
+The panel is laid out like the IDE commit view: the header carries **项目 / Project**, the branch pill and the change count, with **commit history**, **panel settings** (a cog) and refresh on the right; the toolbar offers rollback, show diff, group by directory and expand/collapse, plus direct **update / push / remotes** entries, and swaps to the IDE log filters (search, branch, user, date, path) plus refresh history when history is open. The footer offers **提交 / Commit** and **提交并推送 / Commit and Push** (the push runs only after a successful commit and creates the upstream the first time there is none). Files split into **更改 / Changes** and **未进行版本管理的文件 / Unversioned Files**, and a directory whose only child is another directory collapses into one `src/client` row. The branch pill drops the IDE's branch popup: a search box, a row of commands, **本地 / 远程 / 标签** groups, and a second-level menu per row: local branches offer checkout, new branch, merge, rebase, compare, update, push, tracking, rename and delete; remote branches offer checkout, compare, merge, tracking and delete; tags offer checkout, compare, push to a remote and delete. Deleting a remote branch removes it on the remote and drops the local tracking ref; deleting a tag removes only the local tag. The remote group nests under foldable per-remote folders (e.g. `origin`), and symbolic pointers like `origin/HEAD` are not listed.
 
 The panel in practice — the file list and the two-pane diff:
 
@@ -199,9 +199,14 @@ never runs `git add -A` outside the selected paths.
 - The history operations: `cherryPick` / `revert` take a `hash` or `hashes` (applied in order) plus
   `action: 'continue' | 'abort'` for an operation stopped on conflicts; `reset` takes `mode`
   (soft/mixed/hard) and `rev`, a hard reset also removes untracked files and answers with the short
-  hash HEAD landed on. All three ride the cancellable sync path. `tag` takes `action: 'create'`,
-  `name`, `rev` and an optional `message`: no message runs `git tag`, a message runs `git tag -a -m`,
-  and duplicate or invalid names are left to git to refuse. `commit` with `amend: true` runs
+  hash HEAD landed on. All three ride the cancellable sync path. `tag` takes `action: 'create'`
+  (`name`, `rev`, optional `message`), `action: 'push'` (`name`, `remote`) or `action: 'delete'`
+  (`name`): no message runs `git tag`, a message runs `git tag -a -m`, push runs
+  `git push <remote> refs/tags/<name>`, delete removes only the local tag, and duplicate or invalid
+  names are left to git to refuse. `branch` with `action: 'delete'`, `kind: 'remote'` and `remote` runs
+  `git push <remote> --delete <branch>`, deleting the remote branch and its local tracking ref;
+  when the remote branch is already gone, only the stale local tracking ref is removed and the call
+  still succeeds. `commit` with `amend: true` runs
   `git commit --amend`; an empty message keeps the last commit's message (`--no-edit`), and amending
   a repository without commits fails with `nothing-to-amend`. `push` with `preview: true` only answers
   what the push dialog shows (branch, remotes, default target, pending commits, whether a plain push

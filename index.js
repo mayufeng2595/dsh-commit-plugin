@@ -2487,10 +2487,11 @@ async function checkoutOf(cwd, sessionId, rev, smart, settings, touchedBySession
 }
 
 /**
- * Create, delete or rename a branch.
+ * Create, delete or rename a branch, including a branch on a remote.
  * @param {unknown} cwd - project directory.
  * @param {unknown} sessionId - Session identity.
- * @param {object} payload - `action`, `name`, `start`, `newName`, `checkout`, `force`.
+ * @param {object} payload - `action`, `name`, `start`, `newName`, `checkout`,
+ *   `force`, and for a remote delete `kind: 'remote'` plus `remote`.
  * @param {object} settings - normalized row configuration.
  * @param {Map<string, Set<string>>} touchedBySession - session-touched paths.
  * @returns {Promise<object>} output plus a fresh status.
@@ -2508,6 +2509,34 @@ async function branchOf(cwd, sessionId, payload, settings, touchedBySession) {
     return syncOp(root, args, { timeoutMs: 120_000 }, settings, sessionId, touchedBySession, 'branch-failed')
   }
   if (action === 'delete') {
+    // A remote row deletes the branch where it actually lives; `--delete`
+    // also drops the local remote-tracking ref, so the list is true next read.
+    if (payload.kind === 'remote') {
+      const remote = revName(payload.remote, 'remote')
+      const full = `refs/heads/${name}`
+      // The row comes from a remote-tracking ref, which can outlive the branch
+      // on the remote. Ask the remote first: when it is already gone, drop the
+      // stale local ref and treat the delete as done instead of failing.
+      const listed = await runGit(
+        root, ['ls-remote', '--heads', remote, full], { timeoutMs: 120_000 }, settings,
+      )
+      if (listed.code !== 0) {
+        throw new ApiError('branch-failed', textOf(listed) || 'git ls-remote failed', 500)
+      }
+      if (!listed.stdout.split('\n').some(line => line.endsWith(`\t${full}`))) {
+        const tracking = `refs/remotes/${remote}/${name}`
+        const pruned = await runGit(root, ['update-ref', '-d', tracking], undefined, settings)
+        if (pruned.code !== 0) {
+          throw new ApiError('branch-failed', textOf(pruned) || 'git update-ref failed', 500)
+        }
+        const status = await statusOf(root, sessionId, settings, touchedBySession)
+        return { output: '', gone: true, status }
+      }
+      return syncOp(
+        root, ['push', remote, '--delete', name], { timeoutMs: 120_000 },
+        settings, sessionId, touchedBySession, 'branch-failed',
+      )
+    }
     return syncOp(
       root, ['branch', payload.force === true ? '-D' : '-d', name], { timeoutMs: 60_000 },
       settings, sessionId, touchedBySession, 'branch-failed',
@@ -2523,18 +2552,37 @@ async function branchOf(cwd, sessionId, payload, settings, touchedBySession) {
 }
 
 /**
- * Create one tag at a commit: lightweight without a message, annotated with one.
+ * Create, delete or push one tag.
  * @param {unknown} cwd - project directory.
- * @param {object} payload - `action` ('create'), `name`, `rev`, and `message`.
+ * @param {object} payload - `action` ('create' | 'delete' | 'push'), `name`;
+ *   create also takes `rev` and `message`, push takes `remote`.
  * @param {object} settings - normalized row configuration.
- * @returns {Promise<object>} the tag name, the tagged commit, and git's output.
+ * @returns {Promise<object>} the tag name, the tagged commit when creating, and git's output.
  */
 async function tagOf(cwd, payload, settings) {
   const root = await repoRoot(cwd, settings)
-  if (payload?.action !== 'create') {
-    throw new ApiError('bad-request', `unknown tag action "${String(payload?.action)}"`)
+  const action = payload?.action
+  if (action !== 'create' && action !== 'delete' && action !== 'push') {
+    throw new ApiError('bad-request', `unknown tag action "${String(action)}"`)
   }
   const name = revName(payload?.name, 'tag name')
+  if (action === 'delete') {
+    const removed = await mustGit(root, ['tag', '-d', name], undefined, settings, 'tag-failed')
+    return { name, deleted: true, output: textOf(removed) }
+  }
+  if (action === 'push') {
+    const remote = revName(payload.remote, 'remote')
+    const exists = await runGit(
+      root, ['rev-parse', '--verify', '--quiet', `refs/tags/${name}`], undefined, settings,
+    )
+    if (exists.code !== 0) {
+      throw new ApiError('unknown-revision', `tag ${name} does not exist`, 404)
+    }
+    const pushed = await mustGit(
+      root, ['push', remote, `refs/tags/${name}`], { timeoutMs: 120_000 }, settings, 'tag-failed',
+    )
+    return { name, remote, pushed: true, output: textOf(pushed) }
+  }
   const rev = payload?.rev === undefined || payload?.rev === null || payload.rev === ''
     ? 'HEAD'
     : revName(payload.rev, 'revision')

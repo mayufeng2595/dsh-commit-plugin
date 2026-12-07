@@ -621,6 +621,10 @@ window.__ModuleLoader__.load({
       'branch.compare': '与 {ref} 比较',
       'branch.rename': '重命名…',
       'branch.delete': '删除',
+      'branch.deleteRemote': '删除远程分支',
+      'branch.deleteRemoteGone': '远程分支 {ref} 已不存在，已清理本地跟踪引用。',
+      'branch.deleteTag': '删除标记',
+      'branch.pushTag': '推送标记…',
       'branch.tracking': '跟踪的分支',
       'branch.trackingSet': '设为 {current} 的跟踪分支',
       'sync.update': '更新项目',
@@ -657,6 +661,7 @@ window.__ModuleLoader__.load({
       'prompt.checkoutRev': '签出标记或修订',
       'prompt.revName': '标记、分支或修订号',
       'prompt.newTag': '新建标记',
+      'prompt.pushTag': '推送标记 {ref}',
       'prompt.tagName': '标记名称',
       'prompt.tagMessage': '说明（留空则创建轻量标记）',
       'prompt.tagAt': '标记提交 {ref}',
@@ -664,6 +669,10 @@ window.__ModuleLoader__.load({
       'prompt.none': '不跟踪',
       'confirm.deleteBody': '未合并的提交会被保留一段时间，但分支本身将消失。',
       'confirm.deleteUnmerged': '{ref} 还没有合并进当前分支，确认强制删除？',
+      'confirm.deleteRemote': '删除远程分支 {remote}/{branch}？',
+      'confirm.deleteRemoteBody': '这会直接删除远程仓库上的分支，其他人也会看到，无法撤销。',
+      'confirm.deleteTag': '删除标记 {ref}？',
+      'confirm.deleteTagBody': '只删除本地标记；远程仓库上的同名标记不受影响。',
       'state.merge': '合并尚未完成，存在需要解决的冲突。',
       'state.rebase': '变基尚未完成，存在需要解决的冲突。',
       'state.cherry-pick': '拣选尚未完成。',
@@ -906,6 +915,10 @@ window.__ModuleLoader__.load({
       'branch.compare': 'Compare with {ref}',
       'branch.rename': 'Rename…',
       'branch.delete': 'Delete',
+      'branch.deleteRemote': 'Delete remote branch',
+      'branch.deleteRemoteGone': 'The remote branch {ref} was already gone; its stale local tracking ref was removed.',
+      'branch.deleteTag': 'Delete tag',
+      'branch.pushTag': 'Push tag…',
       'branch.tracking': 'Tracking Branch',
       'branch.trackingSet': 'Track as {current}',
       'sync.update': 'Update Project',
@@ -942,6 +955,7 @@ window.__ModuleLoader__.load({
       'prompt.checkoutRev': 'Checkout Tag or Revision',
       'prompt.revName': 'Tag, branch or revision',
       'prompt.newTag': 'New Tag',
+      'prompt.pushTag': 'Push Tag {ref}',
       'prompt.tagName': 'Tag name',
       'prompt.tagMessage': 'Message (empty makes a lightweight tag)',
       'prompt.tagAt': 'tag commit {ref}',
@@ -949,6 +963,10 @@ window.__ModuleLoader__.load({
       'prompt.none': 'no tracking',
       'confirm.deleteBody': 'Unmerged commits stay recoverable for a while, but the branch itself is gone.',
       'confirm.deleteUnmerged': '{ref} is not merged into the current branch. Force the delete?',
+      'confirm.deleteRemote': 'Delete remote branch {remote}/{branch}?',
+      'confirm.deleteRemoteBody': 'This removes the branch from the remote repository for everyone; it cannot be undone.',
+      'confirm.deleteTag': 'Delete tag {ref}?',
+      'confirm.deleteTagBody': 'Only the local tag goes away; a tag of the same name on a remote is untouched.',
       'state.merge': 'A merge is still open, with conflicts to resolve.',
       'state.rebase': 'A rebase is still open, with conflicts to resolve.',
       'state.cherry-pick': 'A cherry-pick is still open.',
@@ -1067,6 +1085,9 @@ window.__ModuleLoader__.load({
       tracking: 'verb.tracking',
       rename: 'verb.rename',
       delete: 'verb.delete',
+      deleteRemote: 'branch.deleteRemote',
+      deleteTag: 'branch.deleteTag',
+      pushTag: 'verb.push',
       newBranch: 'verb.branch',
       newFrom: 'verb.branch',
       stash: 'verb.stash',
@@ -3230,6 +3251,57 @@ window.__ModuleLoader__.load({
           case 'delete':
             void deleteBranch(branch, false)
             break
+          case 'deleteRemote':
+            if (branch === null || branch === undefined) break
+            setDialog({
+              kind: 'confirm',
+              title: t('confirm.deleteRemote', { remote: branch.remote, branch: branch.branch }),
+              body: t('confirm.deleteRemoteBody'),
+              confirm: t('branch.deleteRemote'),
+              danger: true,
+              run: () => {
+                void runOp('branch', {
+                  action: 'delete',
+                  kind: 'remote',
+                  name: branch.branch,
+                  remote: branch.remote,
+                }, t('branch.deleteRemote'), true).then(result => {
+                  if (result !== null && result.gone === true) {
+                    setNotice({
+                      kind: 'ok',
+                      text: t('branch.deleteRemoteGone', { ref: `${branch.remote}/${branch.branch}` }),
+                    })
+                  }
+                })
+              },
+            })
+            break
+          case 'pushTag': {
+            const remotes = Array.isArray(branchData?.remotes) ? branchData.remotes : []
+            if (remotes.length === 0) break
+            setDialog({
+              kind: 'prompt',
+              title: t('prompt.pushTag', { ref: name }),
+              verb: t('verb.push'),
+              label: t('pushDialog.remote'),
+              value: remotes.includes('origin') ? 'origin' : remotes[0],
+              select: remotes,
+              method: 'tag',
+              field: 'remote',
+              extra: { action: 'push', name },
+            })
+            break
+          }
+          case 'deleteTag':
+            setDialog({
+              kind: 'confirm',
+              title: t('confirm.deleteTag', { ref: name }),
+              body: t('confirm.deleteTagBody'),
+              confirm: t('branch.deleteTag'),
+              danger: true,
+              run: () => { void runOp('tag', { action: 'delete', name }, t('branch.deleteTag'), true) },
+            })
+            break
           case 'newBranch':
             setDialog({
               kind: 'prompt',
@@ -5239,36 +5311,55 @@ window.__ModuleLoader__.load({
     function branchActions(branch, data, t) {
       const current = typeof data.current === 'string' ? data.current : ''
       const isCurrent = branch.current === true
+      const kind = branch.kind === 'tag' ? 'tags' : branch.kind
       const out = []
+      // A tag can be checked out, compared, or deleted, whatever HEAD is.
+      if (kind === 'tags') {
+        out.push({ id: 'checkout', label: t('branch.checkout') })
+        out.push({ id: 'compare', label: t('branch.compare', { ref: branch.name }) })
+        if (Array.isArray(data.remotes) && data.remotes.length > 0) {
+          out.push({ id: 'pushTag', label: t('branch.pushTag') })
+        }
+        out.push({ id: 'deleteTag', label: t('branch.deleteTag'), danger: true })
+        return out
+      }
       // A detached HEAD can only move somewhere else; nothing merges into it.
       if (current === '') {
         out.push({ id: 'checkout', label: t('branch.checkout') })
-        if (branch.kind === 'local') out.push({ id: 'newFrom', label: t('branch.newFrom', { ref: branch.name }) })
+        if (kind === 'local') {
+          out.push({ id: 'newFrom', label: t('branch.newFrom', { ref: branch.name }) })
+        }
         out.push({ id: 'compare', label: t('branch.compare', { ref: branch.name }) })
+        if (kind === 'local') out.push({ id: 'delete', label: t('branch.delete'), danger: true })
+        if (kind === 'remote') out.push({ id: 'deleteRemote', label: t('branch.deleteRemote'), danger: true })
+        return out
+      }
+      if (kind === 'remote') {
+        if (!isCurrent) {
+          out.push({ id: 'checkout', label: t(data.dirty === true ? 'branch.checkoutSmart' : 'branch.checkout') })
+        }
+        out.push({ id: 'compare', label: t('branch.compare', { ref: branch.name }) })
+        if (!isCurrent) out.push({ id: 'merge', label: t('branch.merge', { ref: branch.name, current }) })
+        out.push({ id: 'trackAs', label: t('branch.trackingSet', { current }) })
+        out.push({ id: 'deleteRemote', label: t('branch.deleteRemote'), danger: true })
         return out
       }
       // IDEA renames the item when the uncommitted work would have to travel.
       if (!isCurrent) {
         out.push({ id: 'checkout', label: t(data.dirty === true ? 'branch.checkoutSmart' : 'branch.checkout') })
       }
-      if (branch.kind === 'local') {
-        out.push({ id: 'newFrom', label: t('branch.newFrom', { ref: branch.name }) })
-        if (isCurrent) {
-          out.push({ id: 'update', label: t('branch.update') })
-          out.push({ id: 'push', label: t('branch.push') })
-          out.push({ id: 'tracking', label: t('branch.tracking') })
-        } else {
-          out.push({ id: 'merge', label: t('branch.merge', { ref: branch.name, current }) })
-          out.push({ id: 'rebase', label: t('branch.rebase', { current, ref: branch.name }) })
-          out.push({ id: 'rename', label: t('branch.rename') })
-          out.push({ id: 'delete', label: t('branch.delete'), danger: true })
-        }
-        out.push({ id: 'compare', label: t('branch.compare', { ref: branch.name }) })
-        return out
+      out.push({ id: 'newFrom', label: t('branch.newFrom', { ref: branch.name }) })
+      if (isCurrent) {
+        out.push({ id: 'update', label: t('branch.update') })
+        out.push({ id: 'push', label: t('branch.push') })
+        out.push({ id: 'tracking', label: t('branch.tracking') })
+      } else {
+        out.push({ id: 'merge', label: t('branch.merge', { ref: branch.name, current }) })
+        out.push({ id: 'rebase', label: t('branch.rebase', { current, ref: branch.name }) })
+        out.push({ id: 'rename', label: t('branch.rename') })
+        out.push({ id: 'delete', label: t('branch.delete'), danger: true })
       }
       out.push({ id: 'compare', label: t('branch.compare', { ref: branch.name }) })
-      if (!isCurrent) out.push({ id: 'merge', label: t('branch.merge', { ref: branch.name, current }) })
-      if (branch.kind === 'remote') out.push({ id: 'trackAs', label: t('branch.trackingSet', { current }) })
       return out
     }
 

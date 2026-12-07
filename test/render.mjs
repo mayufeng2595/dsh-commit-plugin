@@ -513,14 +513,32 @@ assert.equal(onFeature.find(row => row.id === 'delete').danger, true, 'only the 
 // A dirty tree makes the plain checkout the smart one, as IDEA does.
 assert.equal(onFeature.find(row => row.id === 'checkout').label, 'branch.checkoutSmart')
 const onRemote = ui.branchActions({ ...branchTable.remote[0], kind: 'remote' }, branchTable, t)
-assert.deepEqual(ids(onRemote), ['checkout', 'compare', 'merge', 'trackAs'])
+assert.deepEqual(ids(onRemote), ['checkout', 'compare', 'merge', 'trackAs', 'deleteRemote'])
+assert.equal(onRemote.find(row => row.id === 'deleteRemote').danger, true, 'a remote branch delete warns')
 const onTag = ui.branchActions({ ...branchTable.tags[0], kind: 'tag' }, branchTable, t)
-assert.deepEqual(ids(onTag), ['checkout', 'compare', 'merge'], 'a tag is not something to track')
+assert.deepEqual(ids(onTag), ['checkout', 'compare', 'pushTag', 'deleteTag'], 'a tag is not something to track')
+assert.equal(onTag.find(row => row.id === 'deleteTag').danger, true)
+assert.equal(onTag.find(row => row.id === 'pushTag').label, 'branch.pushTag')
+assert.deepEqual(
+  ids(ui.branchActions({ ...branchTable.tags[0], kind: 'tag' }, { ...branchTable, remotes: [] }, t)),
+  ['checkout', 'compare', 'deleteTag'],
+  'without a remote there is nowhere to push a tag',
+)
 const detached = { ...branchTable, current: '', detached: true }
 assert.deepEqual(
   ids(ui.branchActions({ ...branchTable.local[1], kind: 'local' }, detached, t)),
-  ['checkout', 'newFrom', 'compare'],
-  'a detached HEAD only moves somewhere else',
+  ['checkout', 'newFrom', 'compare', 'delete'],
+  'a detached HEAD only moves somewhere else, but local rows still delete',
+)
+assert.deepEqual(
+  ids(ui.branchActions({ ...branchTable.remote[0], kind: 'remote' }, detached, t)),
+  ['checkout', 'compare', 'deleteRemote'],
+  'remote rows delete from a detached HEAD too',
+)
+assert.deepEqual(
+  ids(ui.branchActions({ ...branchTable.tags[0], kind: 'tag' }, detached, t)),
+  ['checkout', 'compare', 'pushTag', 'deleteTag'],
+  'and tags do as well',
 )
 
 const commands = ui.syncActions(branchTable, t)

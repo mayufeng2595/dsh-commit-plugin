@@ -1141,6 +1141,14 @@ console.log('SMOKE9 OK')
   assert.equal((await failsA('tag', { cwd: dirA, action: 'create', name: '--bad' })).code, 'bad-ref')
   assert.equal((await failsA('tag', { cwd: dirA, action: 'create', name: 'v9', rev: 'no-such' })).code, 'unknown-revision')
   assert.equal((await failsA('tag', { cwd: dirA, action: 'remove', name: 'v0.1.0' })).code, 'bad-request')
+  // A tag row deletes the local tag; the annotated one stays.
+  const removedTag = await apiA('tag', { cwd: dirA, action: 'delete', name: 'v0.1.0' })
+  assert.equal(removedTag.deleted, true)
+  assert.ok(!runA(['tag', '--list']).split('\n').includes('v0.1.0'))
+  assert.ok(runA(['tag', '--list']).split('\n').includes('v0.2.0'))
+  assert.ok(!(await apiA('branches', { cwd: dirA })).tags.some(tag => tag.name === 'v0.1.0'))
+  assert.equal((await failsA('tag', { cwd: dirA, action: 'delete', name: 'v0.1.0' })).code, 'tag-failed')
+  assert.equal((await failsA('tag', { cwd: dirA, action: 'delete', name: '--bad' })).code, 'bad-ref')
 
   // ---- push preview + remote switch ---- (back on main, away from rst)
   runA(['checkout', '-q', 'main'])
@@ -1160,6 +1168,13 @@ console.log('SMOKE9 OK')
   // remote tip once the push created it.
   const previewFork = await apiA('push', { cwd: dirA, preview: true, remote: 'fork' })
   assert.equal(previewFork.rejected, false, 'fork holds exactly what main holds now')
+
+  // ---- tag push ---- (a local tag goes to the chosen remote)
+  const tagPush = await apiA('tag', { cwd: dirA, action: 'push', name: 'v0.2.0', remote: 'fork' })
+  assert.equal(tagPush.pushed, true)
+  assert.ok(runA(['ls-remote', '--tags', 'fork']).includes('refs/tags/v0.2.0'), 'the tag landed on the remote')
+  assert.equal((await failsA('tag', { cwd: dirA, action: 'push', name: 'no-such-tag', remote: 'fork' })).code, 'unknown-revision')
+  assert.equal((await failsA('tag', { cwd: dirA, action: 'push', name: 'v0.2.0', remote: '--bad' })).code, 'bad-ref')
 
   // ---- push all up to here ---- (the remote stops at the chosen commit)
   const baseBefore = runA(['rev-parse', 'HEAD']).trim()
@@ -1223,6 +1238,28 @@ console.log('SMOKE9 OK')
     partialOne,
   )
   runA(['checkout', '-q', 'main'])
+  // A remote row deletes the branch on the remote, and the tracking ref with it.
+  runA(['branch', 'doomed', 'main'])
+  runA(['push', '-q', 'fork', 'doomed'])
+  assert.ok(runA(['branch', '-r']).includes('fork/doomed'))
+  const doomedDelete = await apiA('branch', { cwd: dirA, action: 'delete', kind: 'remote', remote: 'fork', name: 'doomed' })
+  assert.equal(doomedDelete.gone, undefined, 'a live branch really goes through the remote push')
+  assert.ok(!runA(['ls-remote', '--heads', 'fork']).includes('refs/heads/doomed'), 'the remote branch is gone')
+  assert.ok(!runA(['branch', '-r']).includes('fork/doomed'), 'the local tracking ref went away too')
+  assert.ok(runA(['branch', '--list', 'doomed']).includes('doomed'), 'the local branch survives')
+  // A stale tracking ref (the branch already left the remote) is pruned cleanly.
+  runA(['update-ref', 'refs/remotes/fork/stale', 'HEAD'])
+  assert.ok(runA(['branch', '-r']).includes('fork/stale'))
+  const staleDelete = await apiA('branch', { cwd: dirA, action: 'delete', kind: 'remote', remote: 'fork', name: 'stale' })
+  assert.equal(staleDelete.gone, true, 'an already-gone branch reports as pruned')
+  assert.equal(staleDelete.status.repo.branch, 'main', 'and still answers with a fresh status')
+  assert.ok(!runA(['branch', '-r']).includes('fork/stale'), 'the stale tracking ref is gone')
+  assert.equal(
+    (await apiA('branch', { cwd: dirA, action: 'delete', kind: 'remote', remote: 'fork', name: 'doomed' })).gone,
+    true,
+    'deleting it again is a clean no-op',
+  )
+  assert.equal((await failsA('branch', { cwd: dirA, action: 'delete', kind: 'remote', remote: '--bad', name: 'doomed' })).code, 'bad-ref')
 
   await rm(remoteDir, { recursive: true, force: true })
   runA(['remote', 'remove', 'fork'])
