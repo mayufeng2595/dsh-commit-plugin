@@ -48,7 +48,7 @@ The panel in practice — the file list and the two-pane diff:
 7. **回滚** discards the checked files' uncommitted changes — tracked files are restored from
    `HEAD`, staged-but-uncommitted additions are removed, and untracked files are deleted. It asks
    for confirmation first; this cannot be undone.
-8. The gear popover toggles auto-refresh, whether a freshly opened project starts fully checked, and how **更新项目** pulls (merge, rebase, or fast-forward only). **Panel location** moves the panel between the tab above the conversation and the right sidebar, synced live with the plugin-page card and applied immediately. **File diff location** decides where the diff opens: **Inline** is the panel's own two-pane preview; **Sidebar** (the default) opens it as a "File Diff" tab in DSH's right sidebar; **Float** floats it into a draggable, resizable window that opens centred at about 72% of the viewport and keeps the size you drag it to. The comparison area's top-right three-way icon switch is synced with this setting and switches it in one click; in a float it sits beside the header's close (X) button, and when the panel itself is in the sidebar the diff tab shares its pane. With an external location the file list owns the whole panel and clicking a file opens the comparison there; in history, clicking a commit keeps its message and changed files in the panel's right column, and clicking a file there opens the external comparison. Editing and autosave work as inline, and a successful commit closes the external diff. On a DSH build without a right sidebar the external options are disabled and the diff stays inline. The setting lives in the browser and applies immediately.
+8. The gear popover toggles auto-refresh, whether a freshly opened project starts fully checked, and how **更新项目** pulls (merge, rebase, or fast-forward only). **Panel location** moves the panel between the tab above the conversation and the right sidebar, synced live with the plugin-page card and applied immediately. **File diff location** decides where the diff opens: **Inline** is the panel's own two-pane preview; **Sidebar** (the default) opens it as a "File Diff" tab in DSH's right sidebar; **Float** floats it into a draggable, resizable window that opens centred at about 72% of the viewport and keeps the size you drag it to. The comparison area's top-right three-way icon switch is synced with this setting and switches it in one click; in a float it sits beside the header's close (X) button, and when the panel itself is in the sidebar the diff tab shares its pane. With an external location the file list owns the whole panel and a **double click** on a file row opens the comparison there (in the working-tree list a single click only marks the row and opens nothing); in history, clicking a commit keeps its message and changed files in the panel's right column, and double-clicking a file there opens the external comparison. Enter or Space on a focused row opens it straight away. Editing and autosave work as inline, and a successful commit closes the external diff. On a DSH build without a right sidebar the external options are disabled and the diff stays inline. The setting lives in the browser and applies immediately.
 9. Everything in the branch popup runs git directly and reports its output in the notice bar:
    **更新项目** pulls with the chosen method, **抓取** fetches every remote, **推送** pushes the
    current branch and creates its upstream when it has none, **签出** switches branches, and a
@@ -64,10 +64,28 @@ The panel in practice — the file list and the two-pane diff:
     before git is called. Every http(s) row carries a key button: when the remote refuses an anonymous
     read the dialog does not claim success but opens a username + access token form, and the token goes
     to git's own credential helper.
-12. When a merge or rebase stops on conflicts, the panel says so in a banner under the toolbar and
-    offers **继续** / **中止**. Resolving means editing the conflicted files here and committing them
-    like any other change.
-13. The clock icon at the right end of the header opens the **commit history**: the left column lists commits (200 by default, **load more** appends 100 at a time) with a branch graph (lanes, dots, merge/fork connectors); clicking a commit shows its message, body and changed files, and clicking a file shows that commit's read-only two-pane diff (panes labelled by the parent's and the commit's short hashes, **back to the commit** returns to the file list). The history toolbar is the IDE filter row — text-or-hash search, branch, user, date (today / last 7 / 30 days) and path — each growing an **×** to clear it while it holds a value. The branch filter reuses the branch popup (search, local/remote groups, foldable remote folders) and starts **unselected** (every branch); the picked row carries a ✓ and clicking it again clears it, while the user/date dropdowns' grey placeholder is the unselected state (= all). Entering history always resets the filters. History stays reachable with a clean working tree and reloads after a successful pull or merge. The commit detail and diff follow **File diff location**.
+12. When a merge, rebase, cherry-pick or revert stops on conflicts, the panel says so in a banner
+    under the toolbar and offers **继续** / **中止**. Resolving means editing the conflicted files here
+    and committing them like any other change; abandoning a squash merge hands the squashed changes
+    back to the working tree instead of dropping them.
+13. The clock icon at the right end of the header opens the **commit history**: the left column lists commits (200 by default, **load more** appends 100 at a time) with a branch graph (lanes, dots, merge/fork connectors); clicking a commit shows its message, body and changed files, and clicking a file shows that commit's read-only two-pane diff (panes labelled by the parent's and the commit's short hashes, **back to the commit** returns to the file list). The history toolbar is the IDE filter row — text-or-hash search, branch, user, date (today / last 7 / 30 days) and path — each growing an **×** to clear it while it holds a value. The branch filter reuses the branch popup (search, local/remote groups, foldable remote folders) and starts **unselected** (every branch); the picked row carries a ✓ and clicking it again clears it, while the user/date dropdowns' grey placeholder is the unselected state (= all). Entering history always resets the filters. History stays reachable with a clean working tree and reloads after a successful pull or merge. The commit detail and diff follow **File diff location** (with an external seat, double-click a file row to open its diff).
+14. The commit detail's header carries the three operations IDEA's history menu offers: **cherry-pick
+    onto this branch** and **revert this commit** run at once (a conflict lands in the banner from
+    point 12), while **reset current branch…** asks for soft / mixed / hard first, and hard adds a
+    second, cannot-be-undone confirmation (it discards untracked files too). None of them show up on
+    a detached HEAD.
+15. **Push** no longer pushes straight away: the toolbar button and the branch popup both open a push
+    dialog listing the commits about to leave, a target-remote dropdown (only when there is more than
+    one remote), and a **force push (--force-with-lease)** switch. The dialog warns when the remote
+    branch has moved ahead, and ticking force turns the action button danger-red. A first push (no
+    upstream yet) creates the upstream on the chosen remote.
+16. The branch submenu's **merge** now asks first, with a **squash merge** option: a squash commits
+    nothing during the merge — the whole branch lands staged, and the panel commits it once with the
+    message you write.
+17. An **amend last commit** checkbox sits above the message box: ticked, the commit replaces the last
+    one instead of adding to it. An empty message keeps the previous commit's own message, and a clean
+    working tree can still amend (to rewrite the message alone). If that commit was already pushed,
+    finish through the push dialog with force ticked.
 
 The history view in practice — branch graph, log filters and a commit's diff:
 
@@ -152,7 +170,7 @@ never runs `git add -A` outside the selected paths.
   and skips React re-rendering, so thousands of rows or diff lines follow the cursor without
   stuttering.
 - The HTTP surface is `POST /dsh-git-commit/api/<status|preview|diff|commit|discover|init|read|
-  write|rollback|config|branches|fetch|pull|push|checkout|branch|merge|rebase|compare|log|show|
+  write|rollback|config|branches|fetch|pull|push|checkout|branch|merge|cherryPick|revert|reset|rebase|compare|log|show|
   tracking|stash|remotes|remote|cancel>` on DSH's own web server, JSON-only. Every request passes DSH's
   admission check first: the route registers with `auth: 'required'`, so the host's web service
   authenticates it before dispatch, and the plugin additionally calls `ctx.connection`'s
@@ -171,6 +189,16 @@ never runs `git add -A` outside the selected paths.
   compared against its first parent, a root commit lists its whole tree as additions); `preview` with
   a `rev` answers that commit's own diff, marked `readOnly`, and the panel never writes it back to
   the working tree.
+- The history operations: `cherryPick` / `revert` take a `hash` or `hashes` (applied in order) plus
+  `action: 'continue' | 'abort'` for an operation stopped on conflicts; `reset` takes `mode`
+  (soft/mixed/hard) and `rev`, a hard reset also removes untracked files and answers with the short
+  hash HEAD landed on. All three ride the cancellable sync path. `commit` with `amend: true` runs
+  `git commit --amend`; an empty message keeps the last commit's message (`--no-edit`), and amending
+  a repository without commits fails with `nothing-to-amend`. `push` with `preview: true` only answers
+  what the push dialog shows (branch, remotes, default target, pending commits, whether a plain push
+  would be rejected) and touches nothing; the real push takes `force` (--force-with-lease) and
+  `remote` (the first push to it also sets the upstream). `merge` with `squash: true` runs
+  `git merge --squash`, and its `action: 'abort'` returns the squashed changes to the working tree.
 - The `config` route answers the `placement` the Host currently resolves, so a client that cannot
   reach the configuration form still mounts in the right seat.
 - The URL prefix and the browser-side storage keys still read `dsh-git-commit`; they predate the
@@ -187,7 +215,7 @@ never runs `git add -A` outside the selected paths.
   token from **管理远程**; ssh remotes stay the local git environment's job, there is no SSH agent UI,
   and git never prompts for a password from inside the plugin — a remote that wants credentials you
   have not stored answers `needsAuth` and the panel points at **管理远程** instead of failing
-  quietly. There is no amend or cherry-pick.
+  quietly.
 - Agent `bash` edits are not marked **本会话修改** (only the dedicated file tools are attributed).
 - The panel reflects the working tree relative to `HEAD`. Conflicts are listed and the banner offers
   to continue or abort the open operation, but a conflicted file still has to be edited and checked

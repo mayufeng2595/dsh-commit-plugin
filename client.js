@@ -465,6 +465,20 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * Where one click on a file row or commit row goes: an external seat
+     * (sidebar tab / floating window) waits for the double click, while the
+     * inline preview keeps opening on a single click. The history's commit
+     * rows still select on a single click — their detail stays in the panel;
+     * only the external open of a commit or file diff needs the double click.
+     * @param {string} placement - the live 文件比对位置 value.
+     * @param {boolean} seatReady - whether the right-sidebar services exist.
+     * @returns {boolean} true when a plain click must not open the diff.
+     */
+    function opensDiffOnDblClick(placement, seatReady) {
+      return seatReady === true && placement !== 'inline'
+    }
+
     const zh = {
       'panel.title': '提交',
       'guide.sidebar': '查看并提交当前项目的未提交改动',
@@ -539,6 +553,7 @@ window.__ModuleLoader__.load({
       'notice.noFiles': '先勾选要提交的文件。',
       'notice.needMessage': '请填写提交信息。',
       'notice.committed': '已提交 {hash} · {subject}',
+      'notice.amended': '已修改上次提交为 {hash} · {subject}',
       'list.all': '全选',
       'list.selectAll': '全选改动',
       'list.unselectAll': '取消全选',
@@ -548,9 +563,13 @@ window.__ModuleLoader__.load({
       'commit.placeholder': '提交信息（必填）',
       'commit.submit': '提交选中文件',
       'commit.submitting': '正在提交…',
+      'commit.amend': '修改上次提交',
+      'commit.amendHint': '将勾选的改动并入上一次提交（替换它，不新增提交）。留空则沿用上次说明；若上次提交已推送，之后需要强推。',
       'commit.hint': '只提交勾选的文件；未勾选的改动会保留在工作区。⌘/Ctrl + Enter 提交。',
       'commit.count': '已选 {count} / {total}',
       'preview.hint': '在左侧点击一个文件，这里会显示它的变更内容。',
+      'list.dblHint': '双击文件行，在外部打开比对。',
+      'commitfile.dblHint': '双击文件名，在外部打开该文件的比对。',
       'preview.old': '旧版本',
       'preview.new': '当前版本',
       'preview.workingTree': '工作区',
@@ -646,6 +665,34 @@ window.__ModuleLoader__.load({
       'state.bisect': '正在二分查找。',
       'state.continue': '继续',
       'state.abort': '中止',
+      'history.cherryPick': '拣选到此分支',
+      'history.revert': '还原此提交',
+      'history.reset': '重置当前分支…',
+      'history.resetSoft': '软重置（保留暂存）',
+      'history.resetMixed': '混合重置（保留改动）',
+      'history.resetHard': '硬重置（丢弃改动）',
+      'reset.title': '重置到 {ref}？',
+      'reset.mode': '重置方式',
+      'reset.soft': '软（soft）——改动留在暂存区',
+      'reset.mixed': '混合（mixed）——改动留在工作区',
+      'reset.hard': '硬（hard）——丢弃所有改动并删除未跟踪文件',
+      'reset.bodySoft': '将 {branch} 移到 {ref}，之后的提交改动全部进入暂存区。',
+      'reset.bodyMixed': '将 {branch} 移到 {ref}，之后的提交改动留在工作区。',
+      'reset.bodyHard': '将 {branch} 移到 {ref}，之后的提交改动与未跟踪文件全部丢弃。此操作不可撤销。',
+      'verb.cherryPick': '拣选',
+      'verb.revert': '还原',
+      'verb.reset': '重置',
+      'pushDialog.title': '推送到 {remote}',
+      'pushDialog.commits': '将要推送的提交（{count}）',
+      'pushDialog.none': '没有需要推送的提交，远端已是最新。',
+      'pushDialog.remote': '目标远程',
+      'pushDialog.force': '强制推送（--force-with-lease）',
+      'pushDialog.forceHint': '仅当远端拒绝普通推送时使用：以 --force-with-lease 覆盖远端分支，别人新推的提交不会被覆盖掉。',
+      'pushDialog.rejected': '远端的 {branch} 已领先本地，普通推送会被拒绝。可先拉取，或勾选强制推送。',
+      'pushDialog.firstRejected': '远端已存在同名分支且历史不同，首次推送会被拒绝。可勾选强制推送覆盖它。',
+      'pushDialog.go': '推送',
+      'merge.squash': '压缩合并（squash）',
+      'merge.squashHint': '把所选分支的全部改动压成一次提交的内容，不立即提交；在面板里写好说明后提交。',
       'compare.title': '{ref} 与 {base}',
       'compare.ahead': '{ref} 独有 {count} 个提交',
       'compare.behind': '{base} 独有 {count} 个提交',
@@ -774,6 +821,7 @@ window.__ModuleLoader__.load({
       'notice.noFiles': 'Select at least one file first.',
       'notice.needMessage': 'Write a commit message first.',
       'notice.committed': 'Committed {hash} · {subject}',
+      'notice.amended': 'Last commit amended to {hash} · {subject}',
       'list.all': 'All',
       'list.selectAll': 'Select all changes',
       'list.unselectAll': 'Clear selection',
@@ -783,9 +831,13 @@ window.__ModuleLoader__.load({
       'commit.placeholder': 'Commit message (required)',
       'commit.submit': 'Commit selected',
       'commit.submitting': 'Committing…',
+      'commit.amend': 'Amend last commit',
+      'commit.amendHint': 'Fold the checked changes into the last commit (replaces it, no new commit). Leave the message empty to keep the old one; if that commit was already pushed, force-push afterwards.',
       'commit.hint': 'Only checked files are committed; unchecked changes stay in the working tree. ⌘/Ctrl + Enter commits.',
       'commit.count': '{count} of {total} selected',
       'preview.hint': 'Select a file on the left to see its change here.',
+      'list.dblHint': 'Double-click a file row to open its diff externally.',
+      'commitfile.dblHint': 'Double-click a file to open its diff externally.',
       'preview.old': 'Previous version',
       'preview.new': 'Current version',
       'preview.workingTree': 'Working tree',
@@ -881,6 +933,34 @@ window.__ModuleLoader__.load({
       'state.bisect': 'A bisect is in progress.',
       'state.continue': 'Continue',
       'state.abort': 'Abort',
+      'history.cherryPick': 'Cherry-pick onto this branch',
+      'history.revert': 'Revert this commit',
+      'history.reset': 'Reset current branch to this commit…',
+      'history.resetSoft': 'Soft reset (keep staged)',
+      'history.resetMixed': 'Mixed reset (keep changes)',
+      'history.resetHard': 'Hard reset (discard changes)',
+      'reset.title': 'Reset to {ref}?',
+      'reset.mode': 'Reset mode',
+      'reset.soft': 'Soft — later commits become staged changes',
+      'reset.mixed': 'Mixed — later commits stay in the working tree',
+      'reset.hard': 'Hard — discard all changes and delete untracked files',
+      'reset.bodySoft': 'Move {branch} to {ref}; the dropped commits land in the index.',
+      'reset.bodyMixed': 'Move {branch} to {ref}; the dropped commits stay in the working tree.',
+      'reset.bodyHard': 'Move {branch} to {ref}; the dropped commits and untracked files are discarded. This cannot be undone.',
+      'verb.cherryPick': 'cherry-pick',
+      'verb.revert': 'revert',
+      'verb.reset': 'reset',
+      'pushDialog.title': 'Push to {remote}',
+      'pushDialog.commits': 'Commits to push ({count})',
+      'pushDialog.none': 'Nothing to push; the remote is up to date.',
+      'pushDialog.remote': 'Target remote',
+      'pushDialog.force': 'Force push (--force-with-lease)',
+      'pushDialog.forceHint': 'Only when a plain push is refused: overwrites the remote branch with --force-with-lease, so commits others pushed just now are not lost.',
+      'pushDialog.rejected': 'The remote {branch} has moved ahead; a plain push would be rejected. Pull first, or tick force push.',
+      'pushDialog.firstRejected': 'A different branch of this name already exists on the remote; the first push would be rejected. Tick force push to overwrite it.',
+      'pushDialog.go': 'Push',
+      'merge.squash': 'Squash merge',
+      'merge.squashHint': 'Fold the whole branch into one pending change without committing; write the message in the panel and commit there.',
       'compare.title': '{ref} against {base}',
       'compare.ahead': '{ref} holds {count} commit(s) of its own',
       'compare.behind': '{base} holds {count} commit(s) of its own',
@@ -957,6 +1037,9 @@ window.__ModuleLoader__.load({
       newFrom: 'verb.branch',
       stash: 'verb.stash',
       stashPop: 'verb.stashPop',
+      cherryPick: 'verb.cherryPick',
+      revert: 'verb.revert',
+      reset: 'verb.reset',
     }
 
     /** How each notice kind reads in the band under the diff. */
@@ -1612,6 +1695,8 @@ window.__ModuleLoader__.load({
       const flushSaveRef = useRef(null)
       const [preview, setPreview] = useState(null)
       const [message, setMessage] = useState('')
+      // Amending rewrites the last commit; its checkbox lives by the message.
+      const [amend, setAmend] = useState(false)
       const [busy, setBusy] = useState(false)
       const [notice, setNotice] = useState(null)
       // The diff pane's editing, scroll sync and splitter live in one hook so
@@ -1817,8 +1902,8 @@ window.__ModuleLoader__.load({
           const files = Array.isArray(next.files) ? next.files : []
           // The IDE opens the first change by itself; so does this panel.
           // The history view owns the right pane, so it is left alone. An
-          // external diff waits for an explicit click instead of popping a
-          // sidebar or window open on every project.
+          // external diff waits for an explicit double click instead of
+          // popping a sidebar or window open on every project.
           if (autoPreviewRef.current && files.length > 0 && historyOpenRef.current !== true && externalDiffRef.current !== true) {
             autoPreviewRef.current = false
             void openPreviewRef.current?.(files[0])
@@ -1867,7 +1952,11 @@ window.__ModuleLoader__.load({
       const selectedFiles = files.filter(file => selected.has(file.path))
       const allSelected = files.length > 0 && selectedFiles.length === files.length
       const partiallySelected = selectedFiles.length > 0 && !allSelected
-      const canCommit = !busy && !opBusy && !loading && view !== null && selectedFiles.length > 0 && message.trim() !== ''
+      const canCommit = !busy && !opBusy && !loading && view !== null
+        && (amend === true || (selectedFiles.length > 0 && message.trim() !== ''))
+      // The commit box only appears when there is something to fold into a
+      // commit — or, while amending, into the last one.
+      const showCommitBox = files.length > 0 || amend === true
 
       useEffect(() => {
         if (allCheckRef.current !== null) {
@@ -1931,6 +2020,18 @@ window.__ModuleLoader__.load({
         }
       }, [cwd, flushSave, externalDiff, routeDiff, setSaveState])
       openPreviewRef.current = openPreview
+
+      /**
+       * What a plain click on a file row does once the diff lives in an
+       * external seat: mark the row and leave the window closed until a
+       * double click asks for it.
+       * @param {object} file - status entry.
+       */
+      const clickFileRow = useCallback((file) => {
+        // Drop any stale inline preview; the seat is the only diff now.
+        setPreview(null)
+        setSelectedPath(file.path)
+      }, [])
 
       /**
        * Load one page of the commit history. Skip 0 replaces the list; a later
@@ -2196,12 +2297,14 @@ window.__ModuleLoader__.load({
 
       const submit = useCallback(async (withPush) => {
         if (busy || view === null) return
-        if (selectedFiles.length === 0) {
+        // An amend may name no files and keep the old message; anything else
+        // needs both a selection and a message.
+        if (!amend && selectedFiles.length === 0) {
           setNotice({ kind: 'error', text: t('notice.noFiles') })
           return
         }
         const trimmed = message.trim()
-        if (trimmed === '') {
+        if (trimmed === '' && !amend) {
           setNotice({ kind: 'error', text: t('notice.needMessage') })
           textareaRef.current?.focus()
           return
@@ -2222,15 +2325,20 @@ window.__ModuleLoader__.load({
             message: trimmed,
             paths: selectedFiles.map(file => file.path),
             push: withPush === true,
+            amend,
           })
           setMessage('')
           writeDraft(cwd, '')
+          setAmend(false)
           setSelectedPath('')
           setPreview(null)
           // The committed file's external diff no longer describes the tree.
           if (externalDiffRef.current) notifyDiffStale(cwd)
+          const doneText = amend
+            ? t('notice.amended', { hash: result.commit.hash, subject: result.commit.subject })
+            : t('notice.committed', { hash: result.commit.hash, subject: result.commit.subject })
           setNotice(result.push === null || result.push === undefined
-            ? { kind: 'ok', text: t('notice.committed', { hash: result.commit.hash, subject: result.commit.subject }) }
+            ? { kind: 'ok', text: doneText }
             : result.push.ok === true
               ? { kind: 'ok', text: t('notice.committedPushed', { hash: result.commit.hash, subject: result.commit.subject }) }
               : { kind: 'error', text: t('notice.pushFailed', { hash: result.commit.hash, message: result.push.error }) })
@@ -2247,7 +2355,7 @@ window.__ModuleLoader__.load({
           busyRef.current = false
           setBusy(false)
         }
-      }, [busy, cwd, flushSave, message, refresh, selectedFiles, t, view])
+      }, [amend, busy, cwd, flushSave, message, refresh, selectedFiles, t, view])
 
       const initRepository = useCallback(async () => {
         if (busy || cwd === '') return
@@ -2520,7 +2628,10 @@ window.__ModuleLoader__.load({
             setBranchOpen(false)
             setBranchExpanded('')
           }
-          setNotice({ kind: 'ok', text: t('op.done', { label }) })
+          // A reset moves HEAD; say where it landed instead of a bare label.
+          setNotice(method === 'reset' && result.head !== undefined && result.head !== null
+            ? { kind: 'ok', text: t('op.done', { label }) + ` → ${result.head}` }
+            : { kind: 'ok', text: t('op.done', { label }) })
           return result
         } catch (error) {
           setBranchData(null)
@@ -2578,6 +2689,70 @@ window.__ModuleLoader__.load({
             : { ...previous, loading: false, error: errorText(t, error) }))
         }
       }, [branchData, cwd, t])
+
+      /**
+       * Open the push dialog: what would go, where, and whether a plain push
+       * would be refused. The Host answers all of that without pushing.
+       * @returns {Promise<void>} settles when the preview is in state.
+       */
+      const openPushDialog = useCallback(async () => {
+        setDialog({ kind: 'push', title: t('pushDialog.title', { remote: '…' }), loading: true, error: '', data: null, remote: '', force: false })
+        try {
+          const data = await api('push', { cwd, sessionId, preview: true })
+          setDialog(previous => (previous === null || previous.kind !== 'push'
+            ? previous
+            : { ...previous, loading: false, data, remote: data.remote ?? '', title: t('pushDialog.title', { remote: data.remote ?? '' }) }))
+        } catch (error) {
+          setDialog(previous => (previous === null || previous.kind !== 'push'
+            ? previous
+            : { ...previous, loading: false, error: errorText(t, error) }))
+        }
+      }, [cwd, sessionId, t])
+
+      /**
+       * Push from the dialog, with the chosen remote and force switch.
+       * @param {object} draft - the dialog being submitted.
+       * @returns {Promise<void>} settles when git has answered.
+       */
+      const submitPush = useCallback(async (draft) => {
+        const done = await runOp('push', { force: draft.force === true, remote: draft.remote ?? '' }, t('sync.push'), false)
+        if (done !== null) setDialog(null)
+      }, [runOp, t])
+
+      /**
+       * Start one history action on a commit: cherry-pick and revert run at
+       * once (a conflict lands in the banner's continue/abort), reset opens
+       * the mode picker whose hard choice needs a second confirmation.
+       * @param {string} id - 'cherryPick' | 'revert' | 'reset'.
+       * @param {object} commit - the history row.
+       * @returns {void}
+       */
+      const runHistoryAction = useCallback((id, commit) => {
+        if (id === 'cherryPick') {
+          void runOp('cherryPick', { hash: commit.hash }, t('verb.cherryPick'), false)
+          return
+        }
+        if (id === 'revert') {
+          void runOp('revert', { hash: commit.hash }, t('verb.revert'), false)
+          return
+        }
+        if (id === 'reset') {
+          const branch = data?.repo?.branch ?? 'HEAD'
+          setDialog({
+            kind: 'prompt',
+            title: t('reset.title', { ref: commit.hash }),
+            verb: t('verb.reset'),
+            label: t('reset.mode'),
+            value: 'mixed',
+            select: ['soft', 'mixed', 'hard'],
+            // The dropdown shows the row's own text for each mode.
+            selectLabels: [t('reset.soft'), t('reset.mixed'), t('reset.hard')],
+            method: 'reset',
+            field: 'mode',
+            extra: { rev: commit.hash, branch },
+          })
+        }
+      }, [data, runOp, t])
 
       /**
        * Open the remote manager with the table read from the host.
@@ -2730,7 +2905,11 @@ window.__ModuleLoader__.load({
             void runOp('fetch', {}, label, true)
             break
           case 'push':
-            void runOp('push', {}, label, true)
+            // The dialog previews the push; closing it after a successful one
+            // happens in submitPush.
+            setBranchOpen(false)
+            setBranchExpanded('')
+            void openPushDialog()
             break
           case 'stash':
             void runOp('stash', { action: 'push' }, label, true)
@@ -2742,7 +2921,18 @@ window.__ModuleLoader__.load({
             void runOp('checkout', { rev: name, smart: true }, label, true)
             break
           case 'merge':
-            void runOp('merge', { ref: name }, label, true)
+            setDialog({
+              kind: 'prompt',
+              title: t('branch.merge', { ref: name, current: branchData?.current ?? '' }),
+              verb: label,
+              label: t('merge.squash'),
+              hint: t('merge.squashHint'),
+              value: '',
+              select: ['off', 'squash'],
+              method: 'merge',
+              field: 'squash',
+              extra: { ref: name },
+            })
             break
           case 'rebase':
             void runOp('rebase', { onto: name }, label, true)
@@ -2828,7 +3018,7 @@ window.__ModuleLoader__.load({
           default:
             break
         }
-      }, [branchData, deleteBranch, openCompare, openRemotes, prefs, runOp, t])
+      }, [branchData, deleteBranch, openCompare, openPushDialog, openRemotes, prefs, runOp, setBranchExpanded, setBranchOpen, t])
 
       /**
        * Edit one field of the open dialog.
@@ -2863,6 +3053,22 @@ window.__ModuleLoader__.load({
       /** Run the open dialog's action. */
       const submitDialog = useCallback(() => {
         if (dialog === null || dialog === undefined) return
+        if (dialog.kind === 'push') {
+          void submitPush(dialog)
+          return
+        }
+        // A hard reset throws work away, so the picker asks once more.
+        if (dialog.method === 'reset' && dialog.value === 'hard') {
+          setDialog({
+            kind: 'confirm',
+            title: t('reset.title', { ref: dialog.extra?.rev ?? '' }),
+            body: t('reset.bodyHard', { branch: dialog.extra?.branch ?? 'HEAD', ref: dialog.extra?.rev ?? '' }),
+            confirm: t('history.resetHard'),
+            danger: true,
+            run: () => { void runOp('reset', { ...dialog.extra, mode: 'hard' }, t('verb.reset'), false) },
+          })
+          return
+        }
         if (dialog.kind === 'remotes') {
           const rows = (dialog.rows ?? []).map(row => ({ ...row, name: String(row.name).trim(), url: String(row.url).trim() }))
           if (rows.some(row => row.name === '' || row.url === '')) {
@@ -2899,10 +3105,13 @@ window.__ModuleLoader__.load({
         const value = String(dialog.value ?? '').trim()
         if (dialog.select === undefined && value === '') return
         const payload = { ...dialog.extra }
-        payload[dialog.field] = value
+        // A boolean field reads the pick as a switch; '' is the dialog's own
+        // "not chosen" entry and lands as false.
+        if (dialog.field === 'squash') payload.squash = value === 'squash'
+        else payload[dialog.field] = value
         setDialog(null)
         void runOp(dialog.method, payload, dialog.verb ?? dialog.title, true)
-      }, [dialog, runOp, saveCredential, saveRemotes, t])
+      }, [dialog, runOp, saveCredential, saveRemotes, submitPush, t])
 
       const toggleDir = useCallback((key) => {
         setCollapsedDirs(previous => {
@@ -3226,7 +3435,7 @@ window.__ModuleLoader__.load({
             type: 'button', className: 'dshgc-icon-button dshgc-tip',
             title: t('toolbar.push'), 'aria-label': t('toolbar.push'), 'data-tip': t('toolbar.push'),
             disabled: busy || opBusy || cwd === '',
-            onClick: () => { void runOp('push', {}, t('sync.push'), false) },
+            onClick: () => { void openPushDialog() },
           }, h(PushIcon)) : null,
           !historyOpen ? h('button', {
             type: 'button', className: 'dshgc-icon-button dshgc-tip',
@@ -3241,7 +3450,10 @@ window.__ModuleLoader__.load({
             onClick: () => setRollbackTarget({ paths: selectedFiles.map(file => file.path) }),
           }, h(RollbackIcon)) : null,
           !historyOpen ? h('button', {
-            type: 'button', className: 'dshgc-icon-button dshgc-tip', title: t('toolbar.showDiff'), 'aria-label': t('toolbar.showDiff'), 'data-tip': t('toolbar.showDiff'),
+            type: 'button', className: 'dshgc-icon-button dshgc-tip',
+            title: externalDiff ? `${t('toolbar.showDiff')} · ${t('list.dblHint')}` : t('toolbar.showDiff'),
+            'aria-label': t('toolbar.showDiff'),
+            'data-tip': externalDiff ? `${t('toolbar.showDiff')} · ${t('list.dblHint')}` : t('toolbar.showDiff'),
             disabled: busy || selectedPath === '',
             onClick: () => {
               const file = files.find(entry => entry.path === selectedPath)
@@ -3269,20 +3481,20 @@ window.__ModuleLoader__.load({
         view?.repo?.state !== null && view?.repo?.state !== undefined && view?.repo?.state !== ''
           ? h('div', { className: 'dshgc-banner dshgc-banner-warn' },
             h('span', { className: 'dshgc-banner-text' }, t(`state.${view.repo.state}`)),
-            view.repo.state === 'merge' || view.repo.state === 'rebase'
+            ['merge', 'rebase', 'cherry-pick', 'revert'].includes(view.repo.state)
               ? h('button', {
                 type: 'button',
                 className: 'dshgc-secondary',
                 disabled: busy || opBusy,
-                onClick: () => { void runOp(view.repo.state, { action: 'continue' }, t('state.continue'), false) },
+                onClick: () => { void runOp(view.repo.state === 'cherry-pick' ? 'cherryPick' : view.repo.state, { action: 'continue' }, t('state.continue'), false) },
               }, t('state.continue'))
               : null,
-            view.repo.state === 'merge' || view.repo.state === 'rebase'
+            ['merge', 'rebase', 'cherry-pick', 'revert'].includes(view.repo.state)
               ? h('button', {
                 type: 'button',
                 className: 'dshgc-secondary',
                 disabled: busy || opBusy,
-                onClick: () => { void runOp(view.repo.state, { action: 'abort' }, t('state.abort'), false) },
+                onClick: () => { void runOp(view.repo.state === 'cherry-pick' ? 'cherryPick' : view.repo.state, { action: 'abort' }, t('state.abort'), false) },
               }, t('state.abort'))
               : null,
           )
@@ -3291,10 +3503,12 @@ window.__ModuleLoader__.load({
           cwd, data: view, files, loadError, t, selected, toggleSelected, toggleSection,
           groupByDir, collapsedDirs, toggleDir, busy, initRepository, retry: () => { void refresh() },
           collapsedSections, toggleSectionCollapse,
-          selectedPath, preview, openPreview, externalDiff,
+          selectedPath, preview, openPreview, clickFileRow, externalDiff,
+          openOnDblClick: opensDiffOnDblClick(prefs.diffPlacement, diffSeatReady),
           seatPlacement: prefs.diffPlacement, seatReady: diffSeatReady,
           onSeatChange: value => updatePref('diffPlacement', value),
           historyOpen, history, historyHash, historyQuery, commitDetail, openCommit, openCommitFile, closeCommitFile, loadHistory,
+          amend, runHistoryAction, detached: view?.repo?.detached === true,
           splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
           listWidth, splitRef, startListDrag,
           saveState, editBodyRef, editGutterRef, onEditInput,
@@ -3312,7 +3526,7 @@ window.__ModuleLoader__.load({
           onCancel: cancelOp,
           t,
         }),
-        view?.repo !== null && view?.repo !== undefined && files.length > 0 && !historyOpen ? h('footer', { className: 'dshgc-commit' },
+        view?.repo !== null && view?.repo !== undefined && showCommitBox && !historyOpen ? h('footer', { className: 'dshgc-commit' },
           h('div', { className: 'dshgc-commit-row' },
             h('label', { className: 'dshgc-check' },
               h('input', {
@@ -3324,6 +3538,14 @@ window.__ModuleLoader__.load({
               h('span', null, t('list.all')),
             ),
             h('span', { className: 'dshgc-commit-count' }, t('commit.count', { count: selectedFiles.length, total: files.length })),
+            h('label', { className: 'dshgc-check dshgc-tip', 'data-tip': t('commit.amendHint'), title: t('commit.amendHint') },
+              h('input', {
+                type: 'checkbox', checked: amend,
+                'aria-label': t('commit.amend'),
+                onChange: event => setAmend(event.target.checked),
+              }),
+              h('span', null, t('commit.amend')),
+            ),
           ),
           h('textarea', {
             ref: textareaRef,
@@ -3418,10 +3640,10 @@ window.__ModuleLoader__.load({
       const {
         cwd, data, files, loadError, t, selected, toggleSelected, toggleSection,
         groupByDir, collapsedDirs, toggleDir, busy, retry, initRepository, collapsedSections, toggleSectionCollapse,
-        selectedPath, preview, openPreview, historyOpen, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef,
+        selectedPath, preview, openPreview, clickFileRow, historyOpen, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef,
         startSplitDrag, syncPaneScroll, listWidth, splitRef, startListDrag,
-        saveState, editBodyRef, editGutterRef, onEditInput, externalDiff,
-        seatPlacement, seatReady, onSeatChange,
+        saveState, editBodyRef, editGutterRef, onEditInput, externalDiff, openOnDblClick,
+        seatPlacement, seatReady, onSeatChange, amend,
       } = view
       if (cwd === '') {
         return emptyState(t('empty.noProject.title'), t('empty.noProject.body'))
@@ -3458,7 +3680,9 @@ window.__ModuleLoader__.load({
       // the external seat takes file diffs, not the commit detail.
       if (historyOpen === true) return renderHistory(view)
       if (files.length === 0) {
-        return emptyState(t('empty.clean.title'), t('empty.clean.body'))
+        // With amend ticked the clean tree still has something to say: the box
+        // below offers folding new edits into, or just rewriting, the last commit.
+        return emptyState(t('empty.clean.title'), amend === true ? t('commit.amendHint') : t('empty.clean.body'))
       }
 
       const { changes, unversioned } = splitFiles(files)
@@ -3548,8 +3772,20 @@ window.__ModuleLoader__.load({
           type: 'button',
           className: 'dshgc-row-main',
           'aria-label': `${file.name ?? file.path} — ${statusLabel(file.kind, t)}`,
-          title: file.origPath !== null && file.origPath !== undefined ? `${file.origPath} → ${file.path}` : file.path,
-          onClick: () => { void openPreview(file) },
+          // With an external seat the row opens on the double click; a plain
+          // click only marks it. Inline keeps opening on one click. The
+          // keyboard opens either way, as one press has no double.
+          onClick: () => { (openOnDblClick === true ? clickFileRow : openPreview)(file) },
+          onDoubleClick: openOnDblClick === true ? event => { event.preventDefault(); void openPreview(file) } : undefined,
+          onKeyDown: openOnDblClick === true
+            ? event => {
+              if (event.key !== 'Enter' && event.key !== ' ') return
+              event.preventDefault()
+              void openPreview(file)
+            }
+            : undefined,
+          title: (file.origPath !== null && file.origPath !== undefined ? `${file.origPath} → ${file.path}` : file.path)
+            + (openOnDblClick === true ? ` · ${t('list.dblHint')}` : ''),
         },
           h('span', { className: `dshgc-code dshgc-code-${file.kind}`, title: statusLabel(file.kind, t), 'aria-hidden': 'true' }, statusCode(file)),
           h('span', { className: 'dshgc-path' },
@@ -3693,7 +3929,7 @@ window.__ModuleLoader__.load({
         t, history, historyHash, historyQuery, commitDetail, preview, openCommit, openCommitFile, closeCommitFile, loadHistory,
         splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
         listWidth, splitRef, startListDrag, saveState, editBodyRef, editGutterRef, onEditInput,
-        seatPlacement, seatReady, onSeatChange,
+        seatPlacement, seatReady, onSeatChange, runHistoryAction, detached, externalDiff, openOnDblClick,
       } = view
       const allCommits = Array.isArray(history?.commits) ? history.commits : []
       const needle = typeof historyQuery === 'string' ? historyQuery.trim().toLowerCase() : ''
@@ -3721,6 +3957,8 @@ window.__ModuleLoader__.load({
               role: 'button',
               tabIndex: 0,
               'aria-pressed': historyHash === commit.hash,
+              // One click selects the commit; its detail stays in the panel in
+              // every seat, so no double click is needed to read it.
               onClick: () => { void openCommit(commit.hash) },
               onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); void openCommit(commit.hash) } },
             },
@@ -3761,7 +3999,15 @@ window.__ModuleLoader__.load({
         right = col(h('div', { className: 'dshgc-preview-empty dshgc-preview-error' }, commitDetail.error))
       } else {
         const detail = commitDetail.data
-        right = col(renderCommitDetail({ detail, t, onOpenFile: entry => { void openCommitFile(detail.hash, entry) } }))
+        right = col(renderCommitDetail({
+          detail, t, onOpenFile: entry => { void openCommitFile(detail.hash, entry) },
+          // With an external seat the panel's file rows open their diff on the
+          // double click; a plain click only marks the row.
+          openOnDblClick: openOnDblClick === true && externalDiff === true,
+          onAction: typeof runHistoryAction === 'function' && detached !== true
+            ? id => { runHistoryAction(id, { hash: detail.hash }) }
+            : undefined,
+        }))
       }
       // The right column always stays in the panel: the external seat takes
       // file diffs, never the commit detail, so the log keeps its split.
@@ -3791,12 +4037,17 @@ window.__ModuleLoader__.load({
      * @param {(entry: object) => void} view.onOpenFile - open one changed file.
      * @returns {React.ReactNode} the detail block.
      */
-    function renderCommitDetail({ detail, t, onOpenFile }) {
+    function renderCommitDetail({ detail, t, onOpenFile, onAction, openOnDblClick }) {
       const detailFiles = Array.isArray(detail.files) ? detail.files : []
       return h('div', { className: 'dshgc-commitdetail' },
         h('div', { className: 'dshgc-commitdetail-head' },
           h('span', { className: 'dshgc-history-hash' }, detail.hash),
           h('span', { className: 'dshgc-commitdetail-meta' }, `${detail.author} · ${detail.date}`),
+          onAction === undefined ? null : h('span', { className: 'dshgc-detail-actions' },
+            h('button', { type: 'button', className: 'dshgc-secondary', onClick: () => { onAction('cherryPick') } }, t('history.cherryPick')),
+            h('button', { type: 'button', className: 'dshgc-secondary', onClick: () => { onAction('revert') } }, t('history.revert')),
+            h('button', { type: 'button', className: 'dshgc-secondary', onClick: () => { onAction('reset') } }, t('history.reset')),
+          ),
         ),
         h('div', { className: 'dshgc-commitdetail-subject' }, detail.subject),
         detail.body !== '' ? h('pre', { className: 'dshgc-commitdetail-body' }, detail.body) : null,
@@ -3811,8 +4062,20 @@ window.__ModuleLoader__.load({
               key: `${entry.status}${entry.path}`,
               type: 'button',
               className: 'dshgc-commitfile',
-              title: entry.origPath !== null && entry.origPath !== undefined ? `${entry.origPath} → ${entry.path}` : entry.path,
-              onClick: () => onOpenFile(entry),
+              // A plain click on the panel's own file list waits for the
+              // double click when an external seat holds the diff; inline and
+              // the external tab keep opening on one click.
+              onClick: openOnDblClick === true ? () => {} : () => onOpenFile(entry),
+              onDoubleClick: openOnDblClick === true ? event => { event.preventDefault(); onOpenFile(entry) } : undefined,
+              onKeyDown: openOnDblClick === true
+                ? event => {
+                  if (event.key !== 'Enter' && event.key !== ' ') return
+                  event.preventDefault()
+                  onOpenFile(entry)
+                }
+                : undefined,
+              title: (entry.origPath !== null && entry.origPath !== undefined ? `${entry.origPath} → ${entry.path}` : entry.path)
+                + (openOnDblClick === true ? ` · ${t('commitfile.dblHint')}` : ''),
             },
               h('span', { className: `dshgc-code dshgc-code-${kind}`, title: statusLabel(kind, t), 'aria-hidden': 'true' }, statusCode({ kind })),
               h('span', { className: 'dshgc-path' }, entry.path),
@@ -5051,6 +5314,64 @@ window.__ModuleLoader__.load({
           ),
         )
       }
+      if (dialog.kind === 'push') {
+        const data = dialog.data
+        const commits = Array.isArray(data?.commits) ? data.commits : []
+        const remotes = Array.isArray(data?.remotes) ? data.remotes : []
+        return h('div', { className: 'dshgc-modal-mask', role: 'dialog', 'aria-modal': true, 'aria-label': title, onClick: onCancel },
+          h('div', { className: 'dshgc-modal dshgc-modal-wide', onClick: event => event.stopPropagation() },
+            h('div', { className: 'dshgc-modal-title' }, title),
+            dialog.loading === true ? h('div', { className: 'dshgc-branch-note' }, t('compare.loading')) : null,
+            dialog.error !== '' && dialog.error !== undefined
+              ? h('div', { className: 'dshgc-banner dshgc-banner-error' }, dialog.error)
+              : null,
+            data === null || data === undefined ? null : h('div', { className: 'dshgc-compare-summary' },
+              h('span', null, `${data.branch} → ${data.remote}/${data.branch}`),
+            ),
+            data !== null && data !== undefined && data.rejected === true
+              ? h('div', { className: 'dshgc-banner dshgc-banner-warn' },
+                t(data.firstPush === true ? 'pushDialog.firstRejected' : 'pushDialog.rejected', { branch: data.branch }))
+              : null,
+            data === null || data === undefined ? null : h('div', { className: 'dshgc-compare-commits' },
+              h('div', { className: 'dshgc-branch-title' }, t('pushDialog.commits', { count: commits.length })),
+              commits.length === 0 ? h('div', { className: 'dshgc-branch-note' }, t('pushDialog.none')) : null,
+              ...commits.slice(0, 100).map(commit => h('div', { key: commit.hash, className: 'dshgc-compare-commit' },
+                h('span', { className: 'dshgc-compare-hash' }, commit.hash),
+                h('span', null, commit.subject),
+                h('span', { className: 'dshgc-branch-sub' }, `${commit.author} ${commit.date}`),
+              )),
+            ),
+            data === null || data === undefined || remotes.length <= 1 ? null : h('div', { className: 'dshgc-modal-field' },
+              h('label', { className: 'dshgc-modal-label' }, t('pushDialog.remote')),
+              h('select', {
+                className: 'dshgc-select dshgc-dialog-input',
+                value: dialog.remote ?? '',
+                'aria-label': t('pushDialog.remote'),
+                disabled: busy,
+                onChange: event => { onField('remote', event.target.value) },
+              },
+                ...remotes.map(remote => h('option', { key: remote, value: remote }, remote)),
+              ),
+            ),
+            data === null || data === undefined ? null : h('label', { className: 'dshgc-check dshgc-modal-check' },
+              h('input', {
+                type: 'checkbox', checked: dialog.force === true, disabled: busy,
+                onChange: event => { onField('force', event.target.checked) },
+              }),
+              h('span', { title: t('pushDialog.forceHint') }, t('pushDialog.force')),
+            ),
+            h('div', { className: 'dshgc-modal-actions' },
+              h('button', { type: 'button', className: 'dshgc-secondary', onClick: onCancel }, t('op.cancel')),
+              h('button', {
+                type: 'button',
+                className: dialog.force === true ? 'dshgc-danger' : 'dshgc-primary',
+                disabled: busy || dialog.loading === true,
+                onClick: onSubmit,
+              }, busy ? t('sync.push') : t('pushDialog.go')),
+            ),
+          ),
+        )
+      }
       // prompt and confirm share the small form.
       const options = Array.isArray(dialog.select) ? dialog.select : null
       return h('div', { className: 'dshgc-modal-mask', role: 'dialog', 'aria-modal': true, 'aria-label': title, onClick: onCancel },
@@ -5065,8 +5386,12 @@ window.__ModuleLoader__.load({
               'aria-label': dialog.label,
               onChange: event => { onField('value', event.target.value) },
             },
-              h('option', { value: '' }, t('prompt.none')),
-              ...options.map(option => h('option', { key: option, value: option }, option)),
+              ...(dialog.selectLabels === undefined || dialog.selectLabels.indexOf(String(dialog.value)) < 0
+                ? [h('option', { key: '__none', value: '' }, t('prompt.none'))]
+                : []),
+              ...options.map((option, index) => h('option', {
+                key: option, value: option,
+              }, (dialog.selectLabels ?? options)[index] ?? option)),
             )
             : dialog.kind === 'confirm'
               ? null
@@ -5477,6 +5802,9 @@ window.__ModuleLoader__.load({
 .dshgc-modal-list{margin:0;padding-left:18px;font-size:12px;color:var(--dsw-alias-label-tertiary);max-height:160px;overflow:auto}
 .dshgc-modal-more{list-style:none;color:var(--dsw-alias-label-tertiary)}
 .dshgc-modal-actions{display:flex;justify-content:flex-end;gap:8px}
+.dshgc-modal-field{display:flex;flex-direction:column;gap:4px;font-size:12px}
+.dshgc-modal-label{color:var(--dsw-alias-label-secondary)}
+.dshgc-modal-check{display:flex;align-items:center;gap:6px;font-size:12px}
 /* The branch pill opens the IDEA-style popup: search, commands, branch table. */
 /* The wrap stays unpositioned so the popup anchors to the panel itself: a
    narrow panel then narrows the popup instead of clipping it. */
@@ -5560,6 +5888,8 @@ window.__ModuleLoader__.load({
 .dshgc-history-back:hover{text-decoration:underline}
 .dshgc-commitdetail{display:flex;flex-direction:column;gap:8px;padding:10px 12px;overflow:auto;min-height:0}
 .dshgc-commitdetail-head{display:flex;align-items:center;gap:8px}
+.dshgc-detail-actions{margin-left:auto;display:flex;gap:6px;flex:none}
+.dshgc-detail-actions .dshgc-secondary{font-size:11px;padding:2px 8px}
 .dshgc-commitdetail-meta{font-size:11px;color:var(--dsw-alias-label-tertiary)}
 .dshgc-commitdetail-subject{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}
 .dshgc-commitdetail-body{margin:0;font-family:inherit;font-size:12px;color:var(--dsw-alias-label-secondary);white-space:pre-wrap}

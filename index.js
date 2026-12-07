@@ -224,7 +224,7 @@ async function handleRequest(req, res, settings, touchedBySession, ctx) {
     } else if (method === 'diff') {
       data = await diffOf(payload.cwd, payload.path, payload.origPath, settings)
     } else if (method === 'commit') {
-      data = await commitOf(payload.cwd, payload.sessionId, payload.message, payload.paths, settings, touchedBySession, payload.push === true)
+      data = await commitOf(payload.cwd, payload.sessionId, payload.message, payload.paths, settings, touchedBySession, payload.push === true, payload.amend === true)
     } else if (method === 'discover') {
       data = await discoverOf(payload.cwd, settings, payload.refresh === true)
     } else if (method === 'init') {
@@ -249,6 +249,12 @@ async function handleRequest(req, res, settings, touchedBySession, ctx) {
       data = await branchOf(payload.cwd, payload.sessionId, payload, settings, touchedBySession)
     } else if (method === 'merge') {
       data = await mergeOf(payload.cwd, payload.sessionId, payload, settings, touchedBySession)
+    } else if (method === 'cherryPick') {
+      data = await cherryPickOf(payload.cwd, payload.sessionId, payload, settings, touchedBySession)
+    } else if (method === 'revert') {
+      data = await revertOf(payload.cwd, payload.sessionId, payload, settings, touchedBySession)
+    } else if (method === 'reset') {
+      data = await resetOf(payload.cwd, payload.sessionId, payload, settings, touchedBySession)
     } else if (method === 'rebase') {
       data = await rebaseOf(payload.cwd, payload.sessionId, payload, settings, touchedBySession)
     } else if (method === 'compare') {
@@ -1713,18 +1719,28 @@ function clipDiff(text, maxChars) {
  * @param {unknown} paths - repository-relative selection.
  * @param {object} settings - normalized row configuration.
  * @param {Map<string, Set<string>>} touchedBySession - session-touched paths.
+ * @param {boolean} [push] - whether to push the branch after a successful commit.
+ * @param {boolean} [amend] - whether to fold the changes into the last commit.
  * @returns {Promise<object>} commit payload with a fresh status.
  */
-async function commitOf(cwd, sessionId, message, paths, settings, touchedBySession, push = false) {
-  if (typeof message !== 'string' || message.trim() === '') {
+async function commitOf(cwd, sessionId, message, paths, settings, touchedBySession, push = false, amend = false) {
+  if (!amend && (typeof message !== 'string' || message.trim() === '')) {
     throw new ApiError('empty-message', 'a commit message is required')
   }
   const trimmed = message.trim()
   if (trimmed.length > MAX_MESSAGE_CHARS) {
     throw new ApiError('message-too-long', `commit message exceeds ${MAX_MESSAGE_CHARS} characters`)
   }
+  // An amend with an empty box keeps the last commit's own message.
+  const keepMessage = amend === true && trimmed === ''
   const root = await repoRoot(cwd, settings)
   const statusResult = await runGit(root, ['status', '--porcelain=v2', '-z', '--untracked-files=all'], undefined, settings)
+  if (keepMessage) {
+    const head = await runGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD'], undefined, settings)
+    if (head.code !== 0) {
+      throw new ApiError('nothing-to-amend', 'this repository has no commit to amend yet')
+    }
+  }
   if (statusResult.code !== 0) {
     throw new ApiError('git-failed', statusResult.stderr || 'git status failed', 500)
   }
@@ -1759,7 +1775,7 @@ async function commitOf(cwd, sessionId, message, paths, settings, touchedBySessi
   } else {
     for (const entry of changed) add(entry)
   }
-  if (addPaths.length === 0) {
+  if (addPaths.length === 0 && amend !== true) {
     throw new ApiError('nothing-to-commit', 'there are no uncommitted changes to commit')
   }
   const conflicts = [...new Set([...addPaths, ...commitPaths])]
@@ -1776,10 +1792,19 @@ async function commitOf(cwd, sessionId, message, paths, settings, touchedBySessi
   if (addResult.code !== 0) {
     throw new ApiError('git-failed', addResult.stderr || 'git add failed', 500)
   }
+  const commitArgs = ['commit']
+  if (amend === true) {
+    // Amending rewrites the last commit; an empty box keeps its message.
+    commitArgs.push('--amend', '--no-edit')
+    if (!keepMessage) commitArgs.push('-F', '-', '--cleanup=whitespace')
+  } else {
+    commitArgs.push('-F', '-', '--cleanup=whitespace')
+  }
+  commitArgs.push('--', ...commitPaths)
   const commitResult = await runGit(
     root,
-    ['commit', '-F', '-', '--cleanup=whitespace', '--', ...commitPaths],
-    { input: trimmed + '\n', timeoutMs: 180_000 },
+    commitArgs,
+    keepMessage ? {} : { input: trimmed + '\n', timeoutMs: 180_000 },
     settings,
   )
   if (commitResult.code !== 0) {
@@ -1832,13 +1857,21 @@ async function pushOf(root, settings, options = {}) {
     if (remote === null) {
       return { ok: false, code: 'no-remote', error: 'this repository has no remote to push to' }
     }
-    const created = await runGit(root, ['push', '--set-upstream', remote, branch], { timeoutMs: 180_000 }, settings)
-    return created.code === 0
-      ? { ok: true, setUpstream: true, output: textOf(created) }
-      : { ok: false, code: 'push-failed', error: textOf(created) || 'git push failed' }
+    const created = await runGit(root, ['push', '--set-upstream', remote, `${branch}:refs/heads/${branch}`], { timeoutMs: 180_000 }, settings)
+    if (created.code === 0) return { ok: true, setUpstream: true, output: textOf(created) }
+    // A brand-new ref is refused as non-fast-forward when the remote already
+    // holds one; retrying with --force-with-lease lets the caller's force
+    // switch apply on this first push too.
+    if (options.force === true) {
+      const forced = await runGit(root, ['push', '--set-upstream', '--force-with-lease', remote, `${branch}:refs/heads/${branch}`], { timeoutMs: 180_000 }, settings)
+      if (forced.code === 0) return { ok: true, setUpstream: true, output: textOf(forced) }
+      return { ok: false, code: 'push-failed', error: textOf(forced) || 'git push failed' }
+    }
+    return { ok: false, code: 'push-failed', error: textOf(created) || 'git push failed' }
   }
   const args = ['push']
   if (options.force === true) args.push('--force-with-lease')
+  if (typeof options.remote === 'string' && options.remote.trim() !== '') args.push(revName(options.remote, 'remote'))
   const result = await runGit(root, args, { timeoutMs: 180_000 }, settings)
   if (result.code !== 0) {
     return { ok: false, code: 'push-failed', error: textOf(result) || 'git push failed' }
@@ -2218,13 +2251,57 @@ async function pullOf(cwd, sessionId, strategy, settings, touchedBySession) {
  */
 async function pushNowOf(cwd, sessionId, payload, settings, touchedBySession) {
   const root = await repoRoot(cwd, settings)
+  const remote = typeof payload?.remote === 'string' ? payload.remote.trim() : ''
+  // The panel's push dialog previews first: this answers what would go, and
+  // whether a plain push would be refused, without touching anything.
+  if (payload?.preview === true) {
+    return await pushPreviewOf(root, settings, remote)
+  }
   const outcome = await pushOf(root, settings, {
     force: payload?.force === true,
-    remote: typeof payload?.remote === 'string' ? payload.remote.trim() : '',
+    remote,
   })
   if (outcome.ok !== true) throw new ApiError(outcome.code, outcome.error, 500)
   const status = await statusOf(root, sessionId, settings, touchedBySession)
   return { output: outcome.output ?? '', setUpstream: outcome.setUpstream === true, status }
+}
+
+/**
+ * What a push would do right now, for the dialog that asks before one runs.
+ * @param {string} root - repository root.
+ * @param {object} settings - normalized row configuration.
+ * @param {string} remote - a remote the caller named, or '' for the default.
+ * @returns {Promise<object>} branch, target, pending commits, and the verdicts.
+ */
+async function pushPreviewOf(root, settings, remote) {
+  const branch = await currentBranch(root, settings)
+  if (branch === '') throw new ApiError('detached', 'HEAD is detached, so there is no branch to push')
+  const remotes = (await runGit(root, ['remote'], undefined, settings)).stdout
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => line !== '')
+  const target = remote !== '' ? remote : await pushRemoteOf(root, settings, '')
+  const upstream = await upstreamOf(root, branch, settings)
+  // Without an upstream the ref may already exist on the remote under the same
+  // name; `--dry-run` reports whether git would accept it as is.
+  let rejected = false
+  if (upstream === '') {
+    if (target === null) return { branch, remotes, remote: '', upstream: '', commits: [], rejected: false, firstPush: true }
+    const probe = await runGit(
+      root, ['push', '--dry-run', target, `${branch}:refs/heads/${branch}`], { timeoutMs: 60_000 }, settings,
+    )
+    rejected = probe.code !== 0 && /non-fast-forward|fetch first|rejected/i.test(textOf(probe))
+  }
+  const range = upstream !== ''
+    ? `${upstream}..${branch}`
+    : target !== null && remotes.includes(target)
+      ? `${target}/${branch}..${branch}`
+      : branch
+  const resolve = upstream === '' && target !== null
+    ? await runGit(root, ['rev-parse', '--verify', '--quiet', `${target}/${branch}`], undefined, settings)
+    : null
+  const commits = await logRange(root, resolve !== null && resolve.code !== 0 ? branch : range, settings, { maxCount: 100 })
+  return { branch, remotes, remote: target ?? '', upstream, commits, rejected, firstPush: upstream === '' }
 }
 
 /**
@@ -2320,6 +2397,19 @@ async function branchOf(cwd, sessionId, payload, settings, touchedBySession) {
 async function mergeOf(cwd, sessionId, payload, settings, touchedBySession) {
   const root = await repoRoot(cwd, settings)
   if (payload?.action === 'abort') {
+    // A squash merge leaves its changes staged without a MERGE_HEAD, so there
+    // is no merge to abort; reset --mixed puts them back in the working tree.
+    // The marker is a plain file under the git directory, not a revision.
+    const gitDir = await runGit(root, ['rev-parse', '--absolute-git-dir'], undefined, settings)
+    const squashed = gitDir.code === 0 && (await stat(join(gitDir.stdout.trim(), 'SQUASH_MSG')).catch(() => null)) !== null
+    if (squashed) {
+      const undone = await runGit(root, ['reset', '--mixed', 'HEAD'], undefined, settings)
+      if (undone.code !== 0) {
+        throw new ApiError('merge-failed', textOf(undone) || 'git reset failed', 500)
+      }
+      const status = await statusOf(root, sessionId, settings, touchedBySession)
+      return { output: textOf(undone), status }
+    }
     return syncOp(root, ['merge', '--abort'], undefined, settings, sessionId, touchedBySession, 'merge-failed')
   }
   if (payload?.action === 'continue') {
@@ -2329,6 +2419,93 @@ async function mergeOf(cwd, sessionId, payload, settings, touchedBySession) {
   if (payload?.squash === true) args.push('--squash')
   args.push(revName(payload?.ref, 'branch'))
   return syncOp(root, args, { timeoutMs: 180_000 }, settings, sessionId, touchedBySession, 'merge-failed')
+}
+
+/**
+ * Cherry-pick commits onto the current branch, or continue / abort a pick in
+ * progress. Several hashes apply oldest first, the way `git cherry-pick A B`
+ * queues them.
+ * @param {unknown} cwd - project directory.
+ * @param {unknown} sessionId - Session identity.
+ * @param {object} payload - `hashes` (or one `hash`), `action`.
+ * @param {object} settings - normalized row configuration.
+ * @param {Map<string, Set<string>>} touchedBySession - session-touched paths.
+ * @returns {Promise<object>} output plus a fresh status.
+ */
+async function cherryPickOf(cwd, sessionId, payload, settings, touchedBySession) {
+  const root = await repoRoot(cwd, settings)
+  if (payload?.action === 'abort') {
+    return syncOp(root, ['cherry-pick', '--abort'], undefined, settings, sessionId, touchedBySession, 'cherry-pick-failed')
+  }
+  if (payload?.action === 'continue') {
+    // The half-done pick already carries its message; git re-commits it as is.
+    return syncOp(root, ['cherry-pick', '--continue'], { timeoutMs: 120_000 }, settings, sessionId, touchedBySession, 'cherry-pick-failed')
+  }
+  const hashes = Array.isArray(payload?.hashes) ? payload.hashes : [payload?.hash]
+  const names = [...new Set(hashes.map(hash => revName(hash, 'commit')))]
+  if (names.length === 0) throw new ApiError('bad-request', 'commit is required')
+  return syncOp(
+    root, ['cherry-pick', ...names], { timeoutMs: 180_000 },
+    settings, sessionId, touchedBySession, 'cherry-pick-failed',
+  )
+}
+
+/**
+ * Revert commits on the current branch, or continue / abort a revert in
+ * progress. Several hashes undo newest first, the way `git revert A B` does.
+ * @param {unknown} cwd - project directory.
+ * @param {unknown} sessionId - Session identity.
+ * @param {object} payload - `hashes` (or one `hash`), `action`.
+ * @param {object} settings - normalized row configuration.
+ * @param {Map<string, Set<string>>} touchedBySession - session-touched paths.
+ * @returns {Promise<object>} output plus a fresh status.
+ */
+async function revertOf(cwd, sessionId, payload, settings, touchedBySession) {
+  const root = await repoRoot(cwd, settings)
+  if (payload?.action === 'abort') {
+    return syncOp(root, ['revert', '--abort'], undefined, settings, sessionId, touchedBySession, 'revert-failed')
+  }
+  if (payload?.action === 'continue') {
+    return syncOp(root, ['revert', '--continue'], { timeoutMs: 120_000 }, settings, sessionId, touchedBySession, 'revert-failed')
+  }
+  const hashes = Array.isArray(payload?.hashes) ? payload.hashes : [payload?.hash]
+  const names = [...new Set(hashes.map(hash => revName(hash, 'commit')))]
+  if (names.length === 0) throw new ApiError('bad-request', 'commit is required')
+  return syncOp(
+    root, ['revert', '--no-edit', ...names], { timeoutMs: 180_000 },
+    settings, sessionId, touchedBySession, 'revert-failed',
+  )
+}
+
+/**
+ * Move HEAD to a commit: soft keeps the changes staged, mixed unstages them,
+ * hard throws them away together with untracked files.
+ * @param {unknown} cwd - project directory.
+ * @param {unknown} sessionId - Session identity.
+ * @param {object} payload - `mode` ('soft' | 'mixed' | 'hard') and `rev`.
+ * @param {object} settings - normalized row configuration.
+ * @param {Map<string, Set<string>>} touchedBySession - session-touched paths.
+ * @returns {Promise<object>} output plus a fresh status.
+ */
+async function resetOf(cwd, sessionId, payload, settings, touchedBySession) {
+  const root = await repoRoot(cwd, settings)
+  const mode = payload?.mode
+  if (mode !== 'soft' && mode !== 'mixed' && mode !== 'hard') {
+    throw new ApiError('bad-request', `unknown reset mode "${String(mode)}"`)
+  }
+  const target = revName(payload?.rev, 'revision')
+  const verified = await runGit(root, ['rev-parse', '--verify', '--quiet', `${target}^{commit}`], undefined, settings)
+  if (verified.code !== 0) throw new ApiError('unknown-revision', `${target} does not resolve to a commit`, 404)
+  // IDEA's hard reset discards untracked files too; without this they would
+  // survive while everything tracked gets overwritten. It runs before the
+  // move so the fresh status the operation returns already sees a clean tree.
+  if (mode === 'hard') {
+    await runGit(root, ['clean', '-fd'], { timeoutMs: 120_000 }, settings)
+  }
+  const outcome = await syncOp(root, ['reset', `--${mode}`, target], { timeoutMs: 120_000 }, settings, sessionId, touchedBySession, 'reset-failed')
+  // The panel says where HEAD landed after the move.
+  const head = await runGit(root, ['rev-parse', '--short', 'HEAD'], undefined, settings)
+  return { ...outcome, head: head.code === 0 ? head.stdout.trim() : '' }
 }
 
 /**

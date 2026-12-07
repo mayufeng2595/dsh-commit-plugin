@@ -19,20 +19,25 @@
       index.js:2341），点提交看说明与文件差异。验收：smoke 新增 `log` 接口场景；
       render 断言历史列表与提交详情渲染。（2026-12-03 完成：`log`/`show` 接口 + `preview` 带
       `rev` 的只读提交 diff，SMOKE9 与 render 历史断言全绿；已随 0.2.1 提前发布）
-- [ ] **amend（修改上次提交）**：提交框加「修改上次提交」勾选，`commitOf` 增加 amend
+- [x] **amend（修改上次提交）**：提交框加「修改上次提交」勾选，`commitOf` 增加 amend
       参数（`git commit --amend`），amend 时允许沿用上次说明。验收：smoke 覆盖
-      amend 后 HEAD 变化且工作区勾选逻辑不变。
-- [ ] **cherry-pick / revert**：从历史视图的提交行发起，冲突时走现有横幅的继续/中止。
-      验收：smoke 覆盖干净拣选与冲突两条路径。
-- [ ] **reset 到提交**：历史视图提交行提供 soft / mixed / hard 重置，hard 必须二次确认。
-      验收：smoke 覆盖三种模式对索引与工作区的影响。
-- [ ] **暴露 force push**：`pushOf` 已支持 `force`（--force-with-lease）与指定 `remote`
+      amend 后 HEAD 变化且工作区勾选逻辑不变。（2026-12-07 完成：SMOKE10 amend 段）
+- [x] **cherry-pick / revert**：从历史视图的提交行发起，冲突时走现有横幅的继续/中止。
+      验收：smoke 覆盖干净拣选与冲突两条路径。（2026-12-07 完成：`cherryPick`/`revert` 接口 +
+      提交详情操作排；SMOKE10 覆盖干净、冲突、abort 三态）
+- [x] **reset 到提交**：历史视图提交行提供 soft / mixed / hard 重置，hard 必须二次确认。
+      验收：smoke 覆盖三种模式对索引与工作区的影响。（2026-12-07 完成：`reset` 接口 +
+      模式下拉与 hard 二次确认；SMOKE10 覆盖三模式与非法参数）
+- [x] **暴露 force push**：`pushOf` 已支持 `force`（--force-with-lease）与指定 `remote`
       （index.js:1758-1787），UI 加推送对话框：列出将推送的提交、目标远程、强推开关。
-      验收：client-smoke 断言参数传递；smoke 覆盖 force-with-lease 被拒场景。
-- [ ] **暴露 squash merge**：`mergeOf` 已支持 `squash`（index.js:2266），合并入口加选项。
-      验收：smoke 覆盖 squash 合并后不产生提交、改动留在暂存区。
-- [ ] **杂项**：排查仓库根 `[object Object]` 空目录的产生原因并清理（疑似对象被字符串化
-      当路径用）。不进 changelog。
+      验收：client-smoke 断言参数传递；smoke 覆盖 force-with-lease 被拒场景。（2026-12-07 完成：
+      `push` 带 `preview` 只读预览；render 断言对话框参数回写；SMOKE7 既有 lease 被拒场景仍绿）
+- [x] **暴露 squash merge**：`mergeOf` 已支持 `squash`（index.js:2266），合并入口加选项。
+      验收：smoke 覆盖 squash 合并后不产生提交、改动留在暂存区。（2026-12-07 完成：合并改为
+      带 squash 选项的确认框；SMOKE10 覆盖 staged 不落库与 abort 退回工作区）
+- [x] **杂项**：排查仓库根 `[object Object]` 空目录的产生原因并清理（疑似对象被字符串化
+      当路径用）。不进 changelog。（2026-12-07 完成：空目录已删除；插件源码中未找到把对象
+      拼进路径的调用点，疑为早期调试版本遗留，后续如复现再查）
 
 ## 0.4.0 — 部分暂存与提交说明辅助
 
@@ -45,6 +50,7 @@
       与现有草稿机制一致）。验收：client-smoke 断言存取与回填。
 - [ ] **AI 生成提交说明**：Host 端按选中文件的 diff 调模型生成说明，面板一键填入；
       生成失败不阻塞手动输入。验收：smoke 覆盖生成接口与失败降级；文案进 zh/en 表。
+      （与 0.6.0 的「拆分方案接口」共用同一个 llm 调用封装，先做本条可为其铺路）
 
 ## 0.5.0 — 文件操作与冲突 / 暂存 / 标签管理
 
@@ -59,6 +65,39 @@
 - [ ] **标签管理**：新建标签（含附注标签）、删除标签、推送标签；分支弹层的标签行加二级菜单。
       验收：smoke 覆盖创建/删除/推送三条路径。
 
+## 0.6.0 — AI 拆分提交
+
+目标：解决「攒了一批改动才提交，一次 commit 说不清」的痛点——AI 分析待提交内容，
+拆成多个批次，用户在确认框里核对每批的文件与说明后逐批落库。
+
+已定决策（2026-12-07 评审）：
+- AI 走 Host 直调 `ctx.llm`（方案 A），不走 Agent 会话路线；
+- 拆分粒度到 hunk 级，同文件混两个主题的改动一并拆开提交；
+- 粒度做成配置项，文件级 / hunk 级由用户自选。
+
+- [ ] **Spike：llm 通道验证**：Host 侧 `inject: ['webServer', 'llm']`，最小接口喂固定
+      diff 调 `ctx.llm.stream`，确认调用契约（provider/model 默认值取法、AbortSignal
+      取消、超时行为）与 JSON 输出解析方式。不进 changelog。
+- [ ] **hunk 解析基建**：把现有 unified diff 解析（index.js `parseUnifiedRows`）扩展为可
+      回写：按选中块用 `git apply --cached` 生成部分暂存索引，工作区不动。是拆分与
+      0.4.0「部分暂存」的共同底座。验收：smoke 覆盖同文件两块只暂存其一、重命名文件
+      整块处理。
+- [ ] **拆分方案接口**：新增 `POST split-plan`：复用 `statusOf` + 逐文件 diff → 组装
+      prompt（分级截断：全文 → 头部片段 → 仅文件名+numstat，总预算进配置）→ 调模型 →
+      返回 `{ batches: [{ title, message, files | hunks, reason }], warnings }`；解析失败
+      降级为单批（等价现在的整体提交）。粒度按配置项取文件级或 hunk 级。
+      验收：smoke 覆盖干净拆分、非法 JSON 降级、超大 diff 截断三条路径。
+- [ ] **批次确认弹层**：提交旁加「AI 拆分提交」按钮 → 调 `split-plan`（loading 可取消，
+      走现有 cancel 机制）→ 弹层内批次列表（标题与说明可编辑）+ 文件/hunk 勾选，支持
+      批次间移动、移出所有批次、删整批；点文件复用 preview 看 diff。确认是唯一落库入口，
+      永不自动提交。验收：client-smoke 断言参数传递；render 断言弹层渲染与移动交互。
+- [ ] **串行执行器**：按确认后批次逐个提交——文件级复用 `commit`（pathspec 提交），
+      hunk 级走「`git apply --cached` 部分暂存 → `git commit`（不带 pathspec）」。
+      每批执行前 re-status，文件状态变了暂停供选择（重新分析/跳过/照常）；任一批失败即停，
+      报告进度并可续跑。验收：smoke 覆盖预置 staged 文件不被误提交、中途失败停止后续批。
+- [ ] **配置项**：拆分粒度（文件级 / hunk 级，默认文件级）、分析预算（diff 字符上限）、
+      生成语言跟随界面。同步 README / README_en 的设置说明。
+
 ## 待排期（Backlog）
 
 暂不承诺版本，按需求热度升入上面的里程碑。
@@ -66,6 +105,8 @@
 - [ ] 交互式 rebase（squash / 重排 / edit）。
 - [ ] blame / annotate（行级归属）。
 - [ ] Agent 只读工具：`git_status` / `git_diff`（现在只有 `git_commit`）。
+- [ ] Agent 拆分入口：注册 `git_split_preview` 只读工具，让用户在对话里直接说
+      「帮我把改动拆成几个提交」，复用 0.6.0 的 split-plan 逻辑，确认后仍走面板弹层。
 - [ ] 三方合并视图（若 0.5.0 冲突辅助不够用）。
 
 ## 已发布

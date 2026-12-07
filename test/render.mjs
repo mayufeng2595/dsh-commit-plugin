@@ -55,6 +55,7 @@ function loadHelpers() {
     'statusLabel', 'statusCode', 'splitFiles', 'buildTree', 'pathParts', 'emptyState', 'PanelIcon', 'Chevron',
     'renderPreview', 'renderLines', 'hasWorkingTreeContent', 'renderBody', 'renderHistory', 'graphRows', 'graphCell', 'GitCommitSettingsCard',
     'renderCommitDetail', 'diffPlacementOptions', 'panelPlacementOptions', 'renderSeatSwitcher', 'sendDiffToSeat',
+    'opensDiffOnDblClick',
     'diffFloatRect', 'floatSized', 'markFloatSized', 'findDiffTabRecord', 'seatSessionId',
     'diffText', 'changeBlocks', 'renderBridge',
     'BranchIcon', 'PullIcon', 'PushIcon', 'RemoteIcon', 'HistoryIcon', 'TagIcon', 'PlusIcon', 'MinusIcon',
@@ -114,6 +115,10 @@ const elements = (tree, type) => collect(tree, node => node.type === type)
 
 const t = key => key
 
+/** Row-open calls: single clicks (mark the row) vs double clicks (open the diff). */
+const previewCalls = []
+const singleCalls = []
+
 /** One tracked file, one untracked file, mirroring the host's status payload. */
 const files = [
   { path: 'src/app.ts', origPath: null, index: '.', worktree: 'M', kind: 'modified', additions: 2, deletions: 1, binary: false, touched: true },
@@ -165,7 +170,8 @@ const baseView = {
   initRepository: () => {},
   selectedPath: 'src/app.ts',
   preview: trackedPreview,
-  openPreview: () => {},
+  openPreview: file => previewCalls.push(file.path),
+  clickFileRow: file => singleCalls.push(file.path),
   splitRatio: 0.5,
   diffBoxRef: { current: null },
   leftPaneRef: { current: null },
@@ -219,6 +225,13 @@ const rowButtons = elements(tree, 'button').filter(node => node.props.className 
 assert.equal(rowButtons.length, 2, 'one preview opener per file')
 // Clicking the row must open the preview, never toggle selection.
 assert.equal(rowButtons[0].props.onClick.toString().includes('toggleSelected'), false)
+// Inline: one click opens, and no double-click handler waits in the wings.
+rowButtons[0].props.onClick()
+assert.deepEqual(previewCalls, ['src/app.ts'], 'an inline row opens on a single click')
+assert.equal(rowButtons[0].props.onDoubleClick, undefined, 'inline rows need no double click')
+assert.equal(String(rowButtons[1].props.title).includes('list.dblHint'), false, 'no double-click hint inline')
+previewCalls.length = 0
+singleCalls.length = 0
 
 // ---- 4. the tracked preview is two independently scrollable versions ----
 const diffBox = elements(tree, 'div').filter(node => node.props.className === 'dshgc-diff-box')
@@ -836,6 +849,73 @@ assert.deepEqual(promptCalls.slice(1), [['stopped'], ['submit']], 'Enter submits
 
 assert.equal(ui.renderBranchDialog({ t, dialog: null, busy: false, onField: () => {}, onRow: () => {}, onSubmit: () => {}, onCancel: () => {} }), null)
 
+// ---- push dialog: preview list, remote picker, force switch ----
+const pushCalls = []
+const pushDialogProps = {
+  kind: 'push',
+  title: 'pushDialog.title',
+  loading: false,
+  error: '',
+  remote: 'origin',
+  force: false,
+  data: { branch: 'main', remotes: ['origin', 'fork'], remote: 'origin', upstream: 'origin/main', rejected: true, firstPush: false, commits: [
+    { hash: 'aaa1111', author: 'Test', date: '2026-12-01', subject: 'one ahead' },
+    { hash: 'bbb2222', author: 'Test', date: '2026-11-30', subject: 'two ahead' },
+  ] },
+}
+const pushDialog = ui.renderBranchDialog({
+  t,
+  busy: false,
+  dialog: {
+    kind: 'push',
+    title: 'pushDialog.title',
+    loading: false,
+    error: '',
+    remote: 'origin',
+    force: false,
+    data: { branch: 'main', remotes: ['origin', 'fork'], remote: 'origin', upstream: 'origin/main', rejected: true, firstPush: false, commits: [
+      { hash: 'aaa1111', author: 'Test', date: '2026-12-01', subject: 'one ahead' },
+      { hash: 'bbb2222', author: 'Test', date: '2026-11-30', subject: 'two ahead' },
+    ] },
+  },
+  onField: (field, value) => pushCalls.push([field, value]),
+  onRow: () => {},
+  onSubmit: () => pushCalls.push(['submit']),
+  onCancel: () => {},
+})
+const pushCommitRows = elements(pushDialog, 'div').filter(node => node.props.className === 'dshgc-compare-commit')
+assert.equal(pushCommitRows.length, 2, 'the dialog lists the commits about to leave')
+assert.ok(elements(pushDialog, 'div').some(node => node.props.className === 'dshgc-banner dshgc-banner-warn'),
+  'a refused plain push warns inside the dialog')
+const pushRemoteSelect = elements(pushDialog, 'select')[0]
+assert.deepEqual(elements(pushRemoteSelect, 'option').map(node => node.props.value), ['origin', 'fork'])
+pushRemoteSelect.props.onChange({ target: { value: 'fork' } })
+assert.deepEqual(pushCalls.at(-1), ['remote', 'fork'], 'the remote picker writes back')
+const pushForce = elements(pushDialog, 'input')[0]
+assert.equal(pushForce.props.type, 'checkbox')
+pushForce.props.onChange({ target: { checked: true } })
+assert.deepEqual(pushCalls.at(-1), ['force', true], 'the force switch writes back')
+// The rendered tree is a snapshot; the danger styling follows the dialog's own
+// `force` flag, so render it once more with the switch on.
+const forcedPush = ui.renderBranchDialog({
+  t, busy: false,
+  dialog: { ...pushDialogProps, force: true },
+  onField: () => {}, onRow: () => {}, onSubmit: () => pushCalls.push(['submit']), onCancel: () => {},
+})
+const pushGo = elements(forcedPush, 'button').find(node => node.props.className === 'dshgc-danger')
+assert.ok(pushGo, 'ticking force turns the action danger-red')
+pushGo.props.onClick()
+assert.deepEqual(pushCalls.at(-1), ['submit'])
+// With a single remote there is no picker; with nothing to push it says so.
+const soloPush = ui.renderBranchDialog({
+  t, busy: false,
+  dialog: { ...pushDialogProps, remote: 'origin',
+    data: { branch: 'main', remotes: ['origin'], remote: 'origin', upstream: 'origin/main', rejected: false, firstPush: false, commits: [] } },
+  onField: () => {}, onRow: () => {}, onSubmit: () => {}, onCancel: () => {},
+})
+assert.deepEqual(elements(soloPush, 'select'), [], 'one remote needs no picker')
+assert.ok(elements(soloPush, 'div').some(node => node.props.className === 'dshgc-branch-note'), 'an empty queue is stated')
+
 // A remote call that sits on git's timeout has to read as work, not a frozen panel.
 assert.equal(ui.renderOpProgress({ busy: false, label: 'verb.fetch', cancelable: true, onCancel: () => {}, t }), null, 'an idle panel shows no bar')
 const progress = ui.renderOpProgress({ busy: true, label: 'verb.fetch', cancelable: false, onCancel: () => {}, t })
@@ -912,6 +992,13 @@ historyRows[1].props.onClick()
 assert.deepEqual(commitCalls, ['bbb2222'], 'clicking a row opens that commit')
 historyRows[1].props.onKeyDown({ key: 'Enter', preventDefault: () => {} })
 assert.deepEqual(commitCalls, ['bbb2222', 'bbb2222'], 'the keyboard opens it too')
+// Commit rows always select on one click: their detail stays in the panel, so
+// the double-click rule never reaches them, in any seat.
+assert.equal(historyRows[1].props.onDoubleClick, undefined, 'commits need no double click')
+assert.equal(historyRows[1].props.title, undefined, 'no double-click hint on a commit row')
+const dblHistory = ui.renderHistory({ ...historyView, externalDiff: true, openOnDblClick: true })
+const dblRows = elements(dblHistory, 'div').filter(node => String(node.props.className).includes('dshgc-history-row'))
+assert.equal(dblRows[1].props.onDoubleClick, undefined, 'an external seat changes nothing for commit rows')
 
 // A next page is offered while the host says there is more.
 const moreButton = elements(historyTree, 'button').find(node => node.props.className === 'dshgc-retry dshgc-history-more')
@@ -932,6 +1019,20 @@ assert.deepEqual(fileButtons.map(button => button.children[0].children[0]), ['M'
 fileButtons[3].props.onClick()
 assert.deepEqual(fileCalls, [['aaa1111', 'renamed.txt']], 'a file opens inside its own commit')
 assert.equal(fileButtons[3].props.title, 'old.txt → renamed.txt', 'a rename names both paths')
+
+// With an external seat the detail's file rows wait for the double click too.
+const dblDetail = ui.renderHistory({ ...historyView, externalDiff: true, openOnDblClick: true })
+const dblFileButtons = elements(dblDetail, 'button').filter(node => node.props.className === 'dshgc-commitfile')
+fileCalls.length = 0
+dblFileButtons[3].props.onClick()
+assert.deepEqual(fileCalls, [], 'a single click does not open the external diff')
+dblFileButtons[3].props.onDoubleClick({ preventDefault: () => {} })
+assert.deepEqual(fileCalls, [['aaa1111', 'renamed.txt']], 'the double click sends the file to the external seat')
+assert.ok(String(dblFileButtons[3].props.title).includes('commitfile.dblHint'), 'the file row hints at the double click')
+fileCalls.length = 0
+dblFileButtons[3].props.onKeyDown({ key: ' ', preventDefault: () => {} })
+assert.deepEqual(fileCalls, [['aaa1111', 'renamed.txt']], 'Space opens it without a double click')
+assert.ok(String(dblFileButtons[3].props.title).startsWith('old.txt → renamed.txt'), 'the rename path stays in the title')
 
 // An empty repository and an unselected list read as hints, not errors.
 const emptyHistory = ui.renderHistory({ ...historyView, history: { loading: false, error: '', commits: [], hasMore: false }, commitDetail: null })
@@ -1059,12 +1160,40 @@ assert.ok(elements(wiredHistory, 'div').some(node => node.props.className === 'd
 
 // With the diff external, the working-tree body is the list alone: no preview
 // column and no divider to drag against nothing.
-const soloTree = ui.renderBody({ ...baseView, externalDiff: true })
+const soloTree = ui.renderBody({ ...baseView, externalDiff: true, openOnDblClick: true })
 assert.equal(elements(soloTree, 'div').filter(node => node.props.className === 'dshgc-previewcol').length, 0, 'no inline preview column')
 assert.equal(elements(soloTree, 'div').filter(node => String(node.props.className).includes('dshgc-list-split')).length, 0, 'no list divider')
 assert.equal(elements(soloTree, 'div').filter(node => node.props.className === 'dshgc-listcol').length, 1, 'the file list stays')
 assert.ok(elements(soloTree, 'div').some(node => node.props.className === 'dshgc-split dshgc-solo'), 'the body marks the solo layout')
-assert.equal(elements(soloTree, 'button').filter(node => node.props.className === 'dshgc-row-main').length, 2, 'every file row still opens the diff')
+const soloButtons = elements(soloTree, 'button').filter(node => node.props.className === 'dshgc-row-main')
+assert.equal(soloButtons.length, 2, 'every file row still opens the diff')
+// External seat: a plain click only marks the row; the double click opens.
+soloButtons[0].props.onClick()
+assert.deepEqual(previewCalls, [], 'a single click does not open the external diff')
+assert.deepEqual(singleCalls, ['src/app.ts'], 'a single click marks the row instead')
+soloButtons[0].props.onDoubleClick({ preventDefault: () => {} })
+assert.deepEqual(previewCalls, ['src/app.ts'], 'the double click sends the diff to the external seat')
+assert.ok(String(soloButtons[0].props.title).includes('list.dblHint'), 'the row hints at the double click')
+// A keyboard press has no double, so Enter/Space open straight away.
+previewCalls.length = 0
+soloButtons[0].props.onKeyDown({ key: 'Enter', preventDefault: () => {} })
+assert.deepEqual(previewCalls, ['src/app.ts'], 'Enter opens the external diff without a double click')
+previewCalls.length = 0
+singleCalls.length = 0
+
+// Without the double-click flag (e.g. the setting moved back while the old
+// seat still hosted), rows keep opening on one click as before.
+const soloSingle = ui.renderBody({ ...baseView, externalDiff: true })
+const soloSingleButtons = elements(soloSingle, 'button').filter(node => node.props.className === 'dshgc-row-main')
+soloSingleButtons[0].props.onClick()
+assert.deepEqual(previewCalls, ['src/app.ts'], 'a plain external render opens on one click')
+previewCalls.length = 0
+
+// The rule itself: an external seat with services waits for the double click.
+assert.equal(ui.opensDiffOnDblClick('sidebar', true), true)
+assert.equal(ui.opensDiffOnDblClick('float', true), true)
+assert.equal(ui.opensDiffOnDblClick('inline', true), false, 'inline keeps the single click')
+assert.equal(ui.opensDiffOnDblClick('float', false), false, 'no seat, no double-click gate')
 
 // No external seat hosts the commit detail: the history keeps its split and
 // the detail stays in the panel's right column, whatever 文件比对位置 says.
@@ -1090,6 +1219,20 @@ const detailFiles = elements(detailTree, 'button').filter(node => node.props.cla
 assert.equal(detailFiles.length, 4)
 detailFiles[3].props.onClick()
 assert.deepEqual(detailCalls, ['renamed.txt'])
+
+// The history detail offers IDEA's commit operations when one is wired up.
+const actionCalls = []
+const actionableDetail = ui.renderCommitDetail({
+  detail: historyDetail.data, t, onOpenFile: () => {}, onAction: id => actionCalls.push(id),
+})
+const actionButtons = elements(actionableDetail, 'button').filter(node => String(node.props.className) === 'dshgc-secondary')
+assert.deepEqual(actionButtons.map(node => node.children[0]), ['history.cherryPick', 'history.revert', 'history.reset'])
+actionButtons[0].props.onClick()
+actionButtons[2].props.onClick()
+assert.deepEqual(actionCalls, ['cherryPick', 'reset'])
+// Without the callback (the external tab, or a detached HEAD) they are absent.
+assert.deepEqual(elements(detailTree, 'button').filter(node => String(node.props.className) === 'dshgc-secondary'), [],
+  'the shared detail block shows no actions unless the view wires them')
 
 // sendDiffToSeat opens the diff's resource address with the payload and the
 // native destination: one tab per session, docked or floating, never a copy.

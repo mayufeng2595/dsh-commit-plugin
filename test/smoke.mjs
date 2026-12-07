@@ -912,3 +912,240 @@ console.log('SMOKE8 OK')
   server9.close()
 }
 console.log('SMOKE9 OK')
+
+// Tenth scenario: the 0.3.0 history-and-commit operations — amend, cherry-pick,
+// revert, reset, squash merge, and the push dialog's preview and force switch.
+{
+  const dirA = await mkdtemp(join(tmpdir(), 'dshgc-ops-'))
+  const runA = args => execFileSync('git', args, { cwd: dirA, encoding: 'utf8' })
+  runA(['init', '-q', '-b', 'main'])
+  runA(['config', 'user.email', 'test@example.com'])
+  runA(['config', 'user.name', 'Test'])
+  runA(['config', 'commit.gpgsign', 'false'])
+
+  const serverA = createServer((req, res) => { void route.handler(req, res) })
+  await new Promise(resolve => serverA.listen(0, '127.0.0.1', resolve))
+  const originA = `http://127.0.0.1:${String(serverA.address().port)}`
+  /**
+   * Call one method and require success.
+   * @param {string} method - route suffix.
+   * @param {object} payload - JSON body.
+   * @returns {Promise<object>} the data envelope.
+   */
+  const apiA = async (method, payload) => {
+    const response = await fetch(`${originA}/dsh-git-commit/api/${method}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    })
+    const body = await response.json()
+    assert.equal(body.ok, true, `${method}: ${JSON.stringify(body)}`)
+    return body.data
+  }
+  /**
+   * Call one method and require the failure envelope.
+   * @param {string} method - route suffix.
+   * @param {object} payload - JSON body.
+   * @returns {Promise<{ status: number, code: string, message: string }>} the error.
+   */
+  const failsA = async (method, payload) => {
+    const response = await fetch(`${originA}/dsh-git-commit/api/${method}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    })
+    const body = await response.json()
+    assert.notEqual(body.ok, true, `${method} was expected to fail`)
+    return { status: response.status, ...body.error }
+  }
+  const headA = format => runA(['log', '-1', `--pretty=${format}`]).trim()
+
+  // ---- amend ----
+  await writeFile(join(dirA, 'a.txt'), 'one\n')
+  await apiA('commit', { cwd: dirA, message: 'first', paths: ['a.txt'] })
+  const firstHash = headA('%h')
+
+  // Amend with a new file and a new message: HEAD is replaced, not extended.
+  await writeFile(join(dirA, 'b.txt'), 'bee\n')
+  const amended = await apiA('commit', { cwd: dirA, message: 'first fixed', paths: ['b.txt'], amend: true })
+  assert.equal(runA(['rev-list', '--count', 'HEAD']).trim(), '1', 'amend replaces the last commit')
+  assert.equal(headA('%s'), 'first fixed')
+  assert.notEqual(headA('%h'), firstHash, 'the hash changed')
+  assert.deepEqual(amended.commit.files, ['b.txt'])
+
+  // Amend with an empty message keeps the old one; selection still applies.
+  await writeFile(join(dirA, 'c.txt'), 'cee\n')
+  await apiA('commit', { cwd: dirA, message: '', paths: ['c.txt'], amend: true })
+  assert.equal(headA('%s'), 'first fixed', 'the message survived')
+  assert.ok(headA('%h') !== amended.commit.hash, 'still a rewrite')
+  assert.equal(runA(['ls-files', 'c.txt']).trim(), 'c.txt', 'the new file joined the commit')
+  assert.equal(runA(['status', '--porcelain']).trim(), '', 'the tree is clean again')
+
+  // An amend with nothing selected and no message rewrites HEAD with its own
+  // message: a new commit object, the same content.
+  const beforeNoop = headA('%T')
+  await apiA('commit', { cwd: dirA, message: '', amend: true })
+  assert.equal(headA('%s'), 'first fixed')
+  assert.equal(headA('%T'), beforeNoop, 'the tree survived the rewrite unchanged')
+
+  // A plain commit with an empty message is still refused.
+  await writeFile(join(dirA, 'd.txt'), 'dee\n')
+  assert.equal((await failsA('commit', { cwd: dirA, message: '', paths: ['d.txt'] })).code, 'empty-message')
+  // And an amend cannot invent a first commit in a repository without one.
+  const dirEmpty = await mkdtemp(join(tmpdir(), 'dshgc-amend-empty-'))
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dirEmpty })
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dirEmpty })
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dirEmpty })
+  await writeFile(join(dirEmpty, 'x.txt'), 'x\n')
+  assert.equal((await failsA('commit', { cwd: dirEmpty, message: '', amend: true })).code, 'nothing-to-amend')
+  await rm(dirEmpty, { recursive: true, force: true })
+  await apiA('rollback', { cwd: dirA, paths: ['d.txt'] })
+
+  // ---- branches for the pick / revert / squash work ---- (from a clean base)
+  runA(['checkout', '-q', '--detach', 'main'])
+  runA(['clean', '-qfd'])
+  runA(['checkout', '-q', '-b', 'side'])
+  await writeFile(join(dirA, 'side.txt'), 'side\n')
+  await apiA('commit', { cwd: dirA, message: 'side feature', paths: ['side.txt'] })
+  const sideHash = headA('%h')
+  runA(['checkout', '-q', 'main'])
+
+  // Cherry-pick onto main: the change lands as a new commit.
+  const picked = await apiA('cherryPick', { cwd: dirA, hash: sideHash })
+  assert.equal(picked.status.repo.state, null)
+  assert.equal(headA('%s'), 'side feature')
+  assert.ok(picked.status.files.length === 0)
+
+  // Revert it: a new commit undoes the change, the file goes away.
+  const pickHash = headA('%h')
+  const reverted = await apiA('revert', { cwd: dirA, hash: pickHash })
+  assert.match(headA('%s'), /Revert "side feature"/)
+  assert.equal(reverted.status.files.length, 0)
+  try { runA(['rev-parse', '--verify', 'HEAD:side.txt']); assert.fail('side.txt should be gone') } catch { /* expected */ }
+
+  // A pick that conflicts stays open as `cherry-pick` and aborts clean.
+  runA(['checkout', '-q', '-b', 'clash', 'main'])
+  await writeFile(join(dirA, 'conflict.txt'), 'base\n')
+  await apiA('commit', { cwd: dirA, message: 'base conflict file', paths: ['conflict.txt'] })
+  runA(['checkout', '-q', '-b', 'other'])
+  await writeFile(join(dirA, 'conflict.txt'), 'other side\n')
+  await apiA('commit', { cwd: dirA, message: 'other change', paths: ['conflict.txt'] })
+  const otherHash = headA('%h')
+  runA(['checkout', '-q', 'clash'])
+  await writeFile(join(dirA, 'conflict.txt'), 'clash side\n')
+  await apiA('commit', { cwd: dirA, message: 'clash change', paths: ['conflict.txt'] })
+  const clashFail = await failsA('cherryPick', { cwd: dirA, hash: otherHash })
+  assert.equal(clashFail.code, 'cherry-pick-interrupted')
+  assert.equal((await apiA('status', { cwd: dirA })).repo.state, 'cherry-pick')
+  assert.ok((await apiA('status', { cwd: dirA })).files.some(file => file.kind === 'conflict'))
+  const aborted = await apiA('cherryPick', { cwd: dirA, action: 'abort' })
+  assert.equal(aborted.status.repo.state, null)
+  assert.equal(headA('%s'), 'clash change', 'the aborted pick left no commit')
+  runA(['checkout', '-q', 'main'])
+
+  // Same shape for a revert that conflicts: undoing an old commit whose line
+  // later commits rewrote cannot land cleanly.
+  runA(['checkout', '-q', '-b', 'rv'])
+  await writeFile(join(dirA, 'r.txt'), 'alpha\n')
+  await apiA('commit', { cwd: dirA, message: 'add r', paths: ['r.txt'] })
+  const addRHash = headA('%h')
+  await writeFile(join(dirA, 'r.txt'), 'beta\n')
+  await apiA('commit', { cwd: dirA, message: 'rewrite r', paths: ['r.txt'] })
+  const revertFail = await failsA('revert', { cwd: dirA, hash: addRHash })
+  assert.equal(revertFail.code, 'revert-interrupted')
+  assert.equal((await apiA('status', { cwd: dirA })).repo.state, 'revert')
+  assert.equal((await apiA('revert', { cwd: dirA, action: 'abort' })).status.repo.state, null)
+  assert.equal(headA('%s'), 'rewrite r', 'the aborted revert left no commit')
+  runA(['checkout', '-q', 'main'])
+
+  // Bad names are refused before git ever runs.
+  assert.equal((await failsA('cherryPick', { cwd: dirA })).code, 'bad-request')
+  assert.equal((await failsA('revert', { cwd: dirA, hash: '--help' })).code, 'bad-ref')
+  assert.equal((await failsA('cherryPick', { cwd: dirA, hash: 'no-such' })).code, 'cherry-pick-failed')
+
+  // ---- reset ---- (a fresh linear branch keeps the expectations exact)
+  runA(['checkout', '-q', '-b', 'rst'])
+  await writeFile(join(dirA, 'z0.txt'), 'z0\n')
+  await apiA('commit', { cwd: dirA, message: 'rst zero', paths: ['z0.txt'] })
+  await writeFile(join(dirA, 'z1.txt'), 'z1\n')
+  await apiA('commit', { cwd: dirA, message: 'rst one', paths: ['z1.txt'] })
+  await writeFile(join(dirA, 'z2.txt'), 'z2\n')
+  await apiA('commit', { cwd: dirA, message: 'rst two', paths: ['z2.txt'] })
+  // The full hash: a `--short` of an older commit is not always enough for
+  // git's own rev parser to resolve it.
+  const resetBase = runA(['rev-parse', 'HEAD~1']).trim()
+  const beforeReset = headA('%h')
+  // soft: HEAD moves, the dropped commits' content stays staged.
+  const soft = await apiA('reset', { cwd: dirA, mode: 'soft', rev: resetBase })
+  assert.equal(headA('%H'), resetBase)
+  assert.equal(soft.head, runA(['rev-parse', '--short', 'HEAD']).trim(), 'the answer says where HEAD landed')
+  assert.equal(soft.status.repo.branch, 'rst')
+  assert.ok(soft.status.files.some(file => file.path === 'z2.txt' && file.index === 'A'), 'staged after soft reset')
+  // mixed: unstages, everything stays in the working tree.
+  await apiA('reset', { cwd: dirA, mode: 'mixed', rev: resetBase })
+  const mixedStatus = await apiA('status', { cwd: dirA })
+  assert.ok(!mixedStatus.files.some(file => file.path === 'z2.txt' && file.index === 'A'), 'not staged after mixed')
+  assert.ok(mixedStatus.files.some(file => file.path === 'z2.txt'), 'still present in the tree')
+  // hard: tracked changes go, untracked files too.
+  await writeFile(join(dirA, 'scratch.txt'), 'untracked\n')
+  const hard = await apiA('reset', { cwd: dirA, mode: 'hard', rev: resetBase })
+  // HEAD lands back on the base commit: z1 and z2 are gone from the index,
+  // their files deleted, and scratch.txt cleaned away with them.
+  assert.equal(hard.status.files.length, 0, 'a hard reset leaves nothing behind')
+  // The scratch file is gone for real, not just hidden from the list.
+  try { await import('node:fs/promises').then(fs => fs.stat(join(dirA, 'scratch.txt'))); assert.fail('scratch.txt should be deleted') } catch (error) { if (error?.code !== 'ENOENT') throw error }
+  assert.notEqual(headA('%h'), beforeReset)
+  assert.equal((await failsA('reset', { cwd: dirA, mode: 'keep', rev: resetBase })).code, 'bad-request')
+  assert.equal((await failsA('reset', { cwd: dirA, mode: 'hard', rev: 'no-such' })).code, 'unknown-revision')
+
+  // ---- squash merge ---- (from the restored tip of rst)
+  runA(['checkout', '-q', '-b', 'sq', 'rst'])
+  await writeFile(join(dirA, 's1.txt'), 'one\n')
+  await apiA('commit', { cwd: dirA, message: 'sq one', paths: ['s1.txt'] })
+  await writeFile(join(dirA, 's2.txt'), 'two\n')
+  await apiA('commit', { cwd: dirA, message: 'sq two', paths: ['s2.txt'] })
+  runA(['checkout', '-q', 'main'])
+  const squashed = await apiA('merge', { cwd: dirA, ref: 'sq', squash: true })
+  const staged = squashed.status.files.filter(file => file.path.startsWith('s'))
+  assert.deepEqual(staged.map(file => [file.path, file.index]), [['s1.txt', 'A'], ['s2.txt', 'A']],
+    'both files arrive staged, not committed')
+  assert.equal(headA('%s'), runA(['log', '-1', '--pretty=%s', 'main']).trim())
+  // The panel then commits what squash staged.
+  await apiA('commit', { cwd: dirA, message: 'squashed sq', paths: ['s1.txt', 's2.txt'] })
+  // The squash lands as one ordinary commit: the panel's own files are in it,
+  // and it has a single parent (no merge commit).
+  assert.equal(runA(['log', '-1', '--pretty=%P', 'main']).trim().split(' ').length, 1, 'a squash leaves a normal parent')
+  assert.deepEqual(runA(['show', '--name-only', '--format=', 'HEAD']).trim().split('\n').sort(), ['s1.txt', 's2.txt'])
+  assert.equal(runA(['log', '-1', '--pretty=%P', 'main']).trim().split(' ').length, 1, 'a squash leaves a normal parent')
+  // Aborting a squash merge keeps the changes as working-tree edits.
+  runA(['checkout', '-q', '-b', 'sq2'])
+  await writeFile(join(dirA, 's3.txt'), 'three\n')
+  await apiA('commit', { cwd: dirA, message: 'sq three', paths: ['s3.txt'] })
+  runA(['checkout', '-q', 'main'])
+  await apiA('merge', { cwd: dirA, ref: 'sq2', squash: true })
+  const squashAbort = await apiA('merge', { cwd: dirA, action: 'abort' })
+  assert.equal(squashAbort.status.repo.state, null)
+  assert.ok(squashAbort.status.files.some(file => file.path === 's3.txt'), 'the squashed change survives the abort')
+  await apiA('rollback', { cwd: dirA, paths: ['s3.txt'] })
+
+  // ---- push preview + remote switch ---- (back on main, away from rst)
+  runA(['checkout', '-q', 'main'])
+  const remoteDir = await mkdtemp(join(tmpdir(), 'dshgc-pushremote-'))
+  execFileSync('git', ['init', '--bare', '-q', '-b', 'main', remoteDir])
+  runA(['remote', 'add', 'fork', remoteDir])
+  const preview = await apiA('push', { cwd: dirA, preview: true })
+  assert.equal(preview.branch, 'main')
+  assert.deepEqual(preview.remotes, ['fork'], 'the listed remotes feed the dialog picker')
+  assert.equal(preview.remote, 'fork', 'with no origin the first remote is the default')
+  assert.ok(Array.isArray(preview.commits), 'the dialog gets its commit list')
+  const forkPush = await apiA('push', { cwd: dirA, remote: 'fork' })
+  assert.equal(forkPush.setUpstream, true, 'the first push to a named remote links it')
+  assert.ok(execFileSync('git', ['ls-remote', '--heads', remoteDir], { encoding: 'utf8' }).includes('refs/heads/main'),
+    'the named remote received the branch')
+  // With no upstream, the preview still lists what would leave and finds the
+  // remote tip once the push created it.
+  const previewFork = await apiA('push', { cwd: dirA, preview: true, remote: 'fork' })
+  assert.equal(previewFork.rejected, false, 'fork holds exactly what main holds now')
+  await rm(remoteDir, { recursive: true, force: true })
+  runA(['remote', 'remove', 'fork'])
+
+  await rm(dirA, { recursive: true, force: true })
+  serverA.close()
+}
+console.log('SMOKE10 OK')
