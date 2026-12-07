@@ -554,6 +554,8 @@ window.__ModuleLoader__.load({
       'notice.needMessage': '请填写提交信息。',
       'notice.committed': '已提交 {hash} · {subject}',
       'notice.amended': '已修改上次提交为 {hash} · {subject}',
+      'notice.copied': '已复制修订号 {hash}',
+      'notice.copyFailed': '复制修订号失败，请手动选择提交哈希。',
       'list.all': '全选',
       'list.selectAll': '全选改动',
       'list.unselectAll': '取消全选',
@@ -654,6 +656,10 @@ window.__ModuleLoader__.load({
       'prompt.rename': '重命名分支 {ref}',
       'prompt.checkoutRev': '签出标记或修订',
       'prompt.revName': '标记、分支或修订号',
+      'prompt.newTag': '新建标记',
+      'prompt.tagName': '标记名称',
+      'prompt.tagMessage': '说明（留空则创建轻量标记）',
+      'prompt.tagAt': '标记提交 {ref}',
       'prompt.tracking': '选择跟踪的远程分支',
       'prompt.none': '不跟踪',
       'confirm.deleteBody': '未合并的提交会被保留一段时间，但分支本身将消失。',
@@ -668,6 +674,10 @@ window.__ModuleLoader__.load({
       'history.cherryPick': '拣选到此分支',
       'history.revert': '还原此提交',
       'history.reset': '重置当前分支…',
+      'history.commitMenu': '提交操作',
+      'history.copyRevision': '复制修订号',
+      'history.newTag': '新建标记…',
+      'history.pushUpTo': '推送此前所有提交',
       'history.resetSoft': '软重置（保留暂存）',
       'history.resetMixed': '混合重置（保留改动）',
       'history.resetHard': '硬重置（丢弃改动）',
@@ -682,7 +692,14 @@ window.__ModuleLoader__.load({
       'verb.cherryPick': '拣选',
       'verb.revert': '还原',
       'verb.reset': '重置',
+      'verb.tag': '新建标记',
       'pushDialog.title': '推送到 {remote}',
+      'pushDialog.titleUpTo': '将提交 {hash} 推送到 {remote}',
+      'pushDialog.titleUpToPending': '将提交 {hash} 推送到远程',
+      'pushDialog.loading': '正在准备推送…',
+      'pushDialog.upTo': '{hash} → {remote} : {branch}',
+      'pushDialog.targetBranch': '目标分支',
+      'pushDialog.unsupported': '当前 Host 不支持只推送到指定提交。请完全退出并重新打开 DSH，再试一次。',
       'pushDialog.commits': '将要推送的提交（{count}）',
       'pushDialog.none': '没有需要推送的提交，远端已是最新。',
       'pushDialog.remote': '目标远程',
@@ -822,6 +839,8 @@ window.__ModuleLoader__.load({
       'notice.needMessage': 'Write a commit message first.',
       'notice.committed': 'Committed {hash} · {subject}',
       'notice.amended': 'Last commit amended to {hash} · {subject}',
+      'notice.copied': 'Revision number copied: {hash}',
+      'notice.copyFailed': 'Could not copy the revision number; select the hash by hand.',
       'list.all': 'All',
       'list.selectAll': 'Select all changes',
       'list.unselectAll': 'Clear selection',
@@ -922,6 +941,10 @@ window.__ModuleLoader__.load({
       'prompt.rename': 'Rename branch {ref}',
       'prompt.checkoutRev': 'Checkout Tag or Revision',
       'prompt.revName': 'Tag, branch or revision',
+      'prompt.newTag': 'New Tag',
+      'prompt.tagName': 'Tag name',
+      'prompt.tagMessage': 'Message (empty makes a lightweight tag)',
+      'prompt.tagAt': 'tag commit {ref}',
       'prompt.tracking': 'Pick the remote branch to track',
       'prompt.none': 'no tracking',
       'confirm.deleteBody': 'Unmerged commits stay recoverable for a while, but the branch itself is gone.',
@@ -936,6 +959,10 @@ window.__ModuleLoader__.load({
       'history.cherryPick': 'Cherry-pick onto this branch',
       'history.revert': 'Revert this commit',
       'history.reset': 'Reset current branch to this commit…',
+      'history.commitMenu': 'Commit actions',
+      'history.copyRevision': 'Copy revision number',
+      'history.newTag': 'New tag…',
+      'history.pushUpTo': 'Push all up to here',
       'history.resetSoft': 'Soft reset (keep staged)',
       'history.resetMixed': 'Mixed reset (keep changes)',
       'history.resetHard': 'Hard reset (discard changes)',
@@ -950,7 +977,14 @@ window.__ModuleLoader__.load({
       'verb.cherryPick': 'cherry-pick',
       'verb.revert': 'revert',
       'verb.reset': 'reset',
+      'verb.tag': 'create tag',
       'pushDialog.title': 'Push to {remote}',
+      'pushDialog.titleUpTo': 'Push commit {hash} to {remote}',
+      'pushDialog.titleUpToPending': 'Push commit {hash} to a remote',
+      'pushDialog.loading': 'Preparing the push…',
+      'pushDialog.upTo': '{hash} → {remote} : {branch}',
+      'pushDialog.targetBranch': 'Target branch',
+      'pushDialog.unsupported': 'This Host cannot push up to a commit. Quit and reopen DSH, then retry.',
       'pushDialog.commits': 'Commits to push ({count})',
       'pushDialog.none': 'Nothing to push; the remote is up to date.',
       'pushDialog.remote': 'Target remote',
@@ -1762,6 +1796,11 @@ window.__ModuleLoader__.load({
       const [collapsedRemotes, setCollapsedRemotes] = useState(() => new Set())
       /** The open popup dialog: prompt, confirm, compare, or remotes. */
       const [dialog, setDialog] = useState(null)
+      /** The dialog as it stands now, for callbacks that re-read it after a field edit. */
+      const dialogRef = useRef(null)
+      dialogRef.current = dialog
+      /** Guards against an older push preview overwriting a newer one. */
+      const pushPreviewTokenRef = useRef(0)
       /** Whether the body shows the commit history instead of the working tree. */
       const [historyOpen, setHistoryOpen] = useState(false)
       const historyOpenRef = useRef(false)
@@ -1770,6 +1809,9 @@ window.__ModuleLoader__.load({
       /** The selected commit's short hash, and its detail payload. */
       const [historyHash, setHistoryHash] = useState('')
       const [commitDetail, setCommitDetail] = useState(null)
+      /** The history row's context menu: commit hash plus the viewport point it opened at. */
+      const [commitMenu, setCommitMenu] = useState(null)
+      const commitMenuRef = useRef(null)
       const historyTokenRef = useRef(0)
       const detailTokenRef = useRef(0)
       /** IDEA-style log filters sent to the host: ref / author / date preset / path. */
@@ -1845,6 +1887,7 @@ window.__ModuleLoader__.load({
         setHistory(null)
         setHistoryHash('')
         setCommitDetail(null)
+        setCommitMenu(null)
         setHistoryQuery('')
         setHistoryPathDraft('')
         historyFiltersRef.current = { ref: '', author: '', since: '', path: '' }
@@ -2186,6 +2229,7 @@ window.__ModuleLoader__.load({
         setPreview(null)
         setSelectedPath('')
         setHistoryOpen(next)
+        setCommitMenu(null)
         setHistBranchOpen(false)
         setHistBranchQuery('')
         if (next) {
@@ -2468,7 +2512,7 @@ window.__ModuleLoader__.load({
       // (the plugin's own `window` may not see presses elsewhere in the shell),
       // and a window blur covers presses that land in another frame or app.
       useEffect(() => {
-        if (!settingsOpen && !branchOpen && !histBranchOpen && dialog === null && rollbackTarget === null) return undefined
+        if (!settingsOpen && !branchOpen && !histBranchOpen && dialog === null && rollbackTarget === null && commitMenu === null) return undefined
         // The shell and the panel can live in different documents (frames), so
         // a press in the sidebar or a sibling pane never reaches this frame's
         // own document. Walk up to the top and listen on every ancestor too.
@@ -2501,6 +2545,10 @@ window.__ModuleLoader__.load({
             const box = histBranchWrapRef.current
             if (box === null || !box.contains(event.target)) setHistBranchOpen(false)
           }
+          if (commitMenu !== null) {
+            const box = commitMenuRef.current
+            if (box === null || !box.contains(event.target)) setCommitMenu(null)
+          }
           // Modal masks only span the panel; a press beyond it dismisses too.
           const root = rootRef.current
           if (root === null || !root.contains(event.target)) {
@@ -2513,6 +2561,7 @@ window.__ModuleLoader__.load({
           setBranchOpen(false)
           setBranchExpanded('')
           setHistBranchOpen(false)
+          setCommitMenu(null)
           setDialog(null)
           setRollbackTarget(null)
         }
@@ -2522,7 +2571,7 @@ window.__ModuleLoader__.load({
           for (const doc of docs) doc.removeEventListener('pointerdown', onPointerDown, true)
           window.removeEventListener('blur', onBlur)
         }
-      }, [settingsOpen, branchOpen, histBranchOpen, dialog, rollbackTarget])
+      }, [settingsOpen, branchOpen, histBranchOpen, dialog, rollbackTarget, commitMenu])
 
       // The branch table belongs to one project, so a switch drops the old answer.
       useEffect(() => {
@@ -2593,6 +2642,42 @@ window.__ModuleLoader__.load({
         pop.addEventListener('scroll', onScroll)
         return () => { pop.removeEventListener('scroll', onScroll) }
       }, [positionSubmenu, branchOpen, branchExpanded])
+
+      // The commit menu opens at the pointer, then folds back inside the body;
+      // its first entry takes focus so Escape works without a click.
+      useLayoutEffect(() => {
+        const menu = commitMenuRef.current
+        const body = menu === null ? null : menu.parentElement
+        const root = rootRef.current
+        if (commitMenu === null || menu === null || body === null || root === null) return
+        const bodyBox = body.getBoundingClientRect()
+        const rootBox = root.getBoundingClientRect()
+        // The menu is absolutely positioned against the panel, so both the
+        // pointer and the clamp live in that same coordinate space.
+        const width = menu.offsetWidth
+        const height = menu.offsetHeight
+        const minLeft = bodyBox.left - rootBox.left + 8
+        const minTop = bodyBox.top - rootBox.top + 8
+        const maxLeft = Math.max(minLeft, bodyBox.right - rootBox.left - width - 8)
+        const maxTop = Math.max(minTop, bodyBox.bottom - rootBox.top - height - 8)
+        const left = Math.max(minLeft, Math.min(commitMenu.x, maxLeft))
+        const top = Math.max(minTop, Math.min(commitMenu.y, maxTop))
+        menu.style.left = `${Math.round(left)}px`
+        menu.style.top = `${Math.round(top)}px`
+        const first = menu.querySelector('button:not([disabled])') ?? menu
+        first.focus({ preventScroll: true })
+      }, [commitMenu])
+
+      // A scrolling history list would leave the menu floating over another row.
+      useEffect(() => {
+        if (commitMenu === null) return undefined
+        const onScroll = (event) => {
+          if (commitMenuRef.current?.contains(event.target)) return
+          setCommitMenu(null)
+        }
+        window.addEventListener('scroll', onScroll, true)
+        return () => window.removeEventListener('scroll', onScroll, true)
+      }, [commitMenu])
 
       /**
        * Run one branch or sync operation and fold the answer back into the panel.
@@ -2693,19 +2778,93 @@ window.__ModuleLoader__.load({
       /**
        * Open the push dialog: what would go, where, and whether a plain push
        * would be refused. The Host answers all of that without pushing.
+       * @param {string} [to] - push only up to this commit; empty pushes the tip.
        * @returns {Promise<void>} settles when the preview is in state.
        */
-      const openPushDialog = useCallback(async () => {
-        setDialog({ kind: 'push', title: t('pushDialog.title', { remote: '…' }), loading: true, error: '', data: null, remote: '', force: false })
+      const openPushDialog = useCallback(async (to = '') => {
+        const scoped = typeof to === 'string' ? to.trim() : ''
+        const short = scoped === '' ? '' : scoped.slice(0, 7)
+        const titleFor = remoteName => (scoped === ''
+          ? t('pushDialog.title', { remote: remoteName })
+          : remoteName === '…'
+            ? t('pushDialog.titleUpToPending', { hash: short })
+            : t('pushDialog.titleUpTo', { remote: remoteName, hash: short }))
+        setDialog({ kind: 'push', title: titleFor('…'), loading: true, error: '', data: null, remote: '', targetBranch: '', force: false, to: scoped })
         try {
-          const data = await api('push', { cwd, sessionId, preview: true })
+          const data = await api('push', { cwd, sessionId, preview: true, ...(scoped === '' ? {} : { to: scoped }) })
+          // An older Host ignores `to` and would push the whole branch; do not
+          // let a clicked "up to here" turn into a full push silently.
+          if (scoped !== '' && (typeof data?.to !== 'string' || data.to === '')) {
+            setDialog(previous => (previous === null || previous.kind !== 'push'
+              ? previous
+              : { ...previous, loading: false, data: null, error: t('pushDialog.unsupported') }))
+            return
+          }
           setDialog(previous => (previous === null || previous.kind !== 'push'
             ? previous
-            : { ...previous, loading: false, data, remote: data.remote ?? '', title: t('pushDialog.title', { remote: data.remote ?? '' }) }))
+            : {
+              ...previous,
+              loading: false,
+              data,
+              remote: data.remote ?? '',
+              targetBranch: data.remoteBranch ?? previous.targetBranch ?? '',
+              title: titleFor(data.remote ?? ''),
+            }))
         } catch (error) {
           setDialog(previous => (previous === null || previous.kind !== 'push'
             ? previous
             : { ...previous, loading: false, error: errorText(t, error) }))
+        }
+      }, [cwd, sessionId, t])
+
+      /**
+       * Re-read the scoped push preview after the destination remote or branch
+       * changes. The selected commit stays the same; only its target moves.
+       * @param {{ remote?: string, targetBranch?: string }} [patch] - edited fields.
+       * @returns {Promise<void>} settles when the fresh preview is in state.
+       */
+      const refreshPushPreview = useCallback(async (patch = {}) => {
+        const current = dialogRef.current
+        if (current === null || current.kind !== 'push'
+          || typeof current.to !== 'string' || current.to === '') return
+        const remote = typeof patch.remote === 'string' ? patch.remote : (current.remote ?? '')
+        const branch = typeof patch.targetBranch === 'string'
+          ? patch.targetBranch
+          : (current.targetBranch ?? current.data?.remoteBranch ?? '')
+        const token = pushPreviewTokenRef.current + 1
+        pushPreviewTokenRef.current = token
+        setDialog(previous => (previous === null || previous.kind !== 'push'
+          ? previous
+          : { ...previous, ...patch, loading: true, error: '' }))
+        try {
+          const data = await api('push', {
+            cwd,
+            sessionId,
+            preview: true,
+            to: current.to,
+            ...(remote === '' ? {} : { remote }),
+            ...(branch === '' ? {} : { branch }),
+          })
+          if (pushPreviewTokenRef.current !== token) return
+          setDialog(previous => (previous === null || previous.kind !== 'push'
+            ? previous
+            : {
+              ...previous,
+              ...patch,
+              loading: false,
+              data,
+              remote: data.remote ?? remote,
+              targetBranch: data.remoteBranch ?? branch,
+              title: t('pushDialog.titleUpTo', {
+                remote: data.remote ?? remote,
+                hash: String(data.to ?? current.to).slice(0, 7),
+              }),
+            }))
+        } catch (error) {
+          if (pushPreviewTokenRef.current !== token) return
+          setDialog(previous => (previous === null || previous.kind !== 'push'
+            ? previous
+            : { ...previous, ...patch, loading: false, error: errorText(t, error) }))
         }
       }, [cwd, sessionId, t])
 
@@ -2715,7 +2874,18 @@ window.__ModuleLoader__.load({
        * @returns {Promise<void>} settles when git has answered.
        */
       const submitPush = useCallback(async (draft) => {
-        const done = await runOp('push', { force: draft.force === true, remote: draft.remote ?? '' }, t('sync.push'), false)
+        // A scoped push without a scoped preview would push the whole branch.
+        if (typeof draft.to === 'string' && draft.to !== ''
+          && (draft.data === null || draft.data === undefined)) return
+        if (typeof draft.to === 'string' && draft.to !== ''
+          && String(draft.error ?? '') !== '') return
+        const payload = { force: draft.force === true, remote: draft.remote ?? '' }
+        if (typeof draft.to === 'string' && draft.to !== '') {
+          payload.to = draft.to
+          const targetBranch = String(draft.targetBranch ?? draft.data?.remoteBranch ?? '').trim()
+          if (targetBranch !== '') payload.branch = targetBranch
+        }
+        const done = await runOp('push', payload, t('sync.push'), false)
         if (done !== null) setDialog(null)
       }, [runOp, t])
 
@@ -2753,6 +2923,117 @@ window.__ModuleLoader__.load({
           })
         }
       }, [data, runOp, t])
+
+      /**
+       * Open the history row's context menu at the pointer, IDEA's gesture for
+       * the commit actions the detail header and the menu share.
+       * @param {object} commit - the right-clicked history row.
+       * @param {MouseEvent} event - the contextmenu event carrying the point.
+       */
+      const openCommitMenu = useCallback((commit, event) => {
+        event.preventDefault()
+        // The row the menu belongs to is also the one the detail shows; an
+        // already-selected commit keeps the file diff the user was reading.
+        if (commit.hash !== historyHash) void openCommit(commit.hash)
+        const root = rootRef.current
+        const box = root === null ? null : root.getBoundingClientRect()
+        setCommitMenu({
+          hash: commit.hash,
+          fullHash: commit.fullHash ?? commit.hash,
+          x: event.clientX - (box === null ? 0 : box.left),
+          y: event.clientY - (box === null ? 0 : box.top),
+        })
+      }, [historyHash, openCommit])
+
+      /**
+       * Copy one full revision number, falling back to the old selection
+       * command when the clipboard API is unavailable in the panel's frame.
+       * @param {string} hash - the revision number to copy.
+       * @returns {Promise<void>} settles after the notice is set.
+       */
+      const copyRevision = useCallback(async (hash) => {
+        const text = String(hash ?? '')
+        if (text === '') return
+        let copied = false
+        try {
+          if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+            await navigator.clipboard.writeText(text)
+            copied = true
+          }
+        } catch {
+          copied = false
+        }
+        if (!copied) {
+          try {
+            const area = document.createElement('textarea')
+            area.value = text
+            area.style.position = 'fixed'
+            area.style.top = '0'
+            area.style.left = '0'
+            area.style.opacity = '0'
+            area.setAttribute('readonly', '')
+            document.body.appendChild(area)
+            area.select()
+            area.setSelectionRange(0, area.value.length)
+            copied = document.execCommand('copy')
+            document.body.removeChild(area)
+          } catch {
+            copied = false
+          }
+        }
+        setNotice(copied
+          ? { kind: 'ok', text: t('notice.copied', { hash: text }) }
+          : { kind: 'error', text: t('notice.copyFailed') })
+      }, [t])
+
+      /**
+       * Run one entry of the commit menu, then take the menu away.
+       * @param {string} id - copyRevision | newBranch | newTag | cherryPick |
+       *   revert | pushUpTo | reset.
+       */
+      const runCommitMenuAction = useCallback((id) => {
+        if (commitMenu === null) return
+        const hash = commitMenu.fullHash ?? commitMenu.hash
+        const short = hash.slice(0, 7)
+        setCommitMenu(null)
+        if (id === 'copyRevision') {
+          void copyRevision(hash)
+          return
+        }
+        if (id === 'newBranch') {
+          setDialog({
+            kind: 'prompt',
+            title: t('prompt.newBranch'),
+            verb: t('verb.branch'),
+            label: t('prompt.branchName'),
+            placeholder: t('prompt.branchName'),
+            hint: t('prompt.branchFrom', { ref: short }),
+            value: '',
+            method: 'branch',
+            field: 'name',
+            extra: { action: 'create', checkout: true, start: hash },
+          })
+          return
+        }
+        if (id === 'newTag') {
+          setDialog({
+            kind: 'tag',
+            title: t('prompt.newTag'),
+            label: t('prompt.tagName'),
+            placeholder: t('prompt.tagName'),
+            hint: t('prompt.tagAt', { ref: short }),
+            value: '',
+            message: '',
+            extra: { action: 'create', rev: hash },
+          })
+          return
+        }
+        if (id === 'pushUpTo') {
+          void openPushDialog(hash)
+          return
+        }
+        runHistoryAction(id, { hash: commitMenu.hash })
+      }, [commitMenu, copyRevision, openPushDialog, runHistoryAction, t])
 
       /**
        * Open the remote manager with the table read from the host.
@@ -3098,6 +3379,19 @@ window.__ModuleLoader__.load({
           void saveCredential({ ...dialog, username, password })
           return
         }
+        // The tag form carries a second field; an empty one means a
+        // lightweight tag, a filled one an annotated tag.
+        if (dialog.kind === 'tag') {
+          const name = String(dialog.value ?? '').trim()
+          if (name === '') return
+          setDialog(null)
+          void runOp('tag', {
+            ...(dialog.extra ?? {}),
+            name,
+            message: String(dialog.message ?? '').trim(),
+          }, t('verb.tag'), true)
+          return
+        }
         if (dialog.method === undefined) {
           setDialog(null)
           return
@@ -3138,6 +3432,10 @@ window.__ModuleLoader__.load({
 
       const onKeyDown = useCallback((event) => {
         if (event.key === 'Escape') {
+          if (commitMenu !== null) {
+            setCommitMenu(null)
+            return
+          }
           if (dialog !== null && dialog !== undefined) {
             setDialog(null)
             return
@@ -3160,7 +3458,7 @@ window.__ModuleLoader__.load({
           }
           void submit(false)
         }
-      }, [branchOpen, histBranchOpen, dialog, submit, submitDialog])
+      }, [branchOpen, histBranchOpen, dialog, submit, submitDialog, commitMenu])
 
 
 
@@ -3509,6 +3807,8 @@ window.__ModuleLoader__.load({
           onSeatChange: value => updatePref('diffPlacement', value),
           historyOpen, history, historyHash, historyQuery, commitDetail, openCommit, openCommitFile, closeCommitFile, loadHistory,
           amend, runHistoryAction, detached: view?.repo?.detached === true,
+          commitMenu, commitMenuRef, onCommitMenu: openCommitMenu,
+          onCommitMenuAction: runCommitMenuAction, commitMenuBusy: opBusy,
           splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
           listWidth, splitRef, startListDrag,
           saveState, editBodyRef, editGutterRef, onEditInput,
@@ -3579,6 +3879,7 @@ window.__ModuleLoader__.load({
           onField: editDialog,
           onRow: editRemoteRow,
           onCredential: openCredential,
+          onPushTarget: refreshPushPreview,
           onSubmit: submitDialog,
           onCancel: () => { setDialog(null) },
         }),
@@ -3930,6 +4231,7 @@ window.__ModuleLoader__.load({
         splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
         listWidth, splitRef, startListDrag, saveState, editBodyRef, editGutterRef, onEditInput,
         seatPlacement, seatReady, onSeatChange, runHistoryAction, detached, externalDiff, openOnDblClick,
+        commitMenu, commitMenuRef, onCommitMenu, onCommitMenuAction, commitMenuBusy,
       } = view
       const allCommits = Array.isArray(history?.commits) ? history.commits : []
       const needle = typeof historyQuery === 'string' ? historyQuery.trim().toLowerCase() : ''
@@ -3961,6 +4263,10 @@ window.__ModuleLoader__.load({
               // every seat, so no double click is needed to read it.
               onClick: () => { void openCommit(commit.hash) },
               onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); void openCommit(commit.hash) } },
+              // IDEA's log opens the same commit operations on a right click.
+              onContextMenu: typeof onCommitMenu === 'function'
+                ? event => { onCommitMenu(commit, event) }
+                : undefined,
             },
               graphCell(graph.rows[index], colWidth, historyHash === commit.hash),
               h('span', { className: 'dshgc-history-hash' }, commit.hash),
@@ -4011,7 +4317,7 @@ window.__ModuleLoader__.load({
       }
       // The right column always stays in the panel: the external seat takes
       // file diffs, never the commit detail, so the log keeps its split.
-      return h('div', {
+      const split = h('div', {
         className: 'dshgc-split',
         ref: splitRef,
         style: listWidth === null || listWidth === undefined ? null : { '--dshgc-list-width': `${listWidth}px` },
@@ -4026,6 +4332,73 @@ window.__ModuleLoader__.load({
         }),
         right,
       )
+      const menu = commitMenu === null || commitMenu === undefined
+        ? null
+        : renderCommitMenu({
+          t,
+          menu: commitMenu,
+          busy: commitMenuBusy === true,
+          detached: detached === true,
+          menuRef: commitMenuRef,
+          onAction: typeof onCommitMenuAction === 'function' ? onCommitMenuAction : () => {},
+        })
+      // The menu sits beside the split, not inside its scrolling list, so the
+      // list's own clipping never cuts it off.
+      return menu === null ? split : h(React.Fragment, null, split, menu)
+    }
+
+    /**
+     * The IDEA-style menu a history row opens on right click. Copy, branch and
+     * tag always apply; the branch-moving operations wait for an attached HEAD.
+     * @param {object} view - `t`, `menu`, `busy`, `detached`, `menuRef`, `onAction`.
+     * @param {object} view.menu - the clicked commit's hash and viewport point.
+     * @param {function} view.t - translate this plugin's dictionary.
+     * @param {boolean} view.busy - whether another operation is already running.
+     * @param {boolean} view.detached - whether HEAD is detached.
+     * @param {object} view.menuRef - React ref for the menu box.
+     * @param {(id: string) => void} view.onAction - runs one entry.
+     * @returns {React.ReactNode} the menu.
+     */
+    function renderCommitMenu({ t, menu, busy, detached, menuRef, onAction }) {
+      const groups = [
+        [{ id: 'copyRevision', label: t('history.copyRevision') }],
+        [
+          { id: 'newBranch', label: t('branch.new') },
+          { id: 'newTag', label: t('history.newTag') },
+        ],
+      ]
+      if (detached !== true) {
+        groups.push([
+          { id: 'cherryPick', label: t('history.cherryPick') },
+          { id: 'revert', label: t('history.revert') },
+          { id: 'pushUpTo', label: t('history.pushUpTo') },
+        ])
+        groups.push([{ id: 'reset', label: t('history.reset') }])
+      }
+      const rowFor = (item) => h('button', {
+        key: item.id,
+        type: 'button',
+        role: 'menuitem',
+        className: 'dshgc-branch-op dshgc-commit-menu-item',
+        disabled: busy === true,
+        onClick: () => { onAction(item.id) },
+      }, item.label)
+      const children = []
+      groups.forEach((group, index) => {
+        if (index > 0) {
+          children.push(h('div', { key: `sep${index}`, className: 'dshgc-commit-menu-sep', role: 'separator' }))
+        }
+        for (const item of group) children.push(rowFor(item))
+      })
+      return h('div', {
+        className: 'dshgc-commit-menu',
+        role: 'menu',
+        'aria-label': t('history.commitMenu'),
+        tabIndex: -1,
+        ref: menuRef,
+        style: { left: `${menu.x}px`, top: `${menu.y}px` },
+        onContextMenu: event => { event.preventDefault() },
+      }, ...children)
     }
 
     /**
@@ -5154,7 +5527,7 @@ window.__ModuleLoader__.load({
      * @returns {object | null} the modal, or nothing while no dialog is open.
      */
     function renderBranchDialog(view) {
-      const { t, dialog, busy, onField, onRow, onCredential, onSubmit, onCancel } = view
+      const { t, dialog, busy, onField, onRow, onCredential, onPushTarget, onSubmit, onCancel } = view
       if (dialog === null || dialog === undefined) return null
       const title = dialog.title ?? ''
       if (dialog.kind === 'remotes') {
@@ -5318,19 +5691,67 @@ window.__ModuleLoader__.load({
         const data = dialog.data
         const commits = Array.isArray(data?.commits) ? data.commits : []
         const remotes = Array.isArray(data?.remotes) ? data.remotes : []
+        const remoteBranches = Array.isArray(data?.remoteBranches) ? data.remoteBranches : []
+        const scoped = typeof dialog.to === 'string' && dialog.to !== ''
+        const targetBranch = dialog.targetBranch ?? data?.remoteBranch ?? data?.branch ?? ''
         return h('div', { className: 'dshgc-modal-mask', role: 'dialog', 'aria-modal': true, 'aria-label': title, onClick: onCancel },
           h('div', { className: 'dshgc-modal dshgc-modal-wide', onClick: event => event.stopPropagation() },
             h('div', { className: 'dshgc-modal-title' }, title),
-            dialog.loading === true ? h('div', { className: 'dshgc-branch-note' }, t('compare.loading')) : null,
+            dialog.loading === true ? h('div', { className: 'dshgc-branch-note' }, t('pushDialog.loading')) : null,
             dialog.error !== '' && dialog.error !== undefined
               ? h('div', { className: 'dshgc-banner dshgc-banner-error' }, dialog.error)
               : null,
             data === null || data === undefined ? null : h('div', { className: 'dshgc-compare-summary' },
-              h('span', null, `${data.branch} → ${data.remote}/${data.branch}`),
+              h('span', null, data.to === undefined || data.to === null || data.to === ''
+                ? `${data.branch} → ${data.remote}/${data.branch}`
+                : t('pushDialog.upTo', {
+                  remote: data.remote,
+                  branch: targetBranch,
+                  hash: String(data.to).slice(0, 7),
+                })),
+            ),
+            data === null || data === undefined || remotes.length <= 1 ? null : h('div', { className: 'dshgc-modal-field' },
+              h('label', { className: 'dshgc-modal-label' }, t('pushDialog.remote')),
+              h('select', {
+                className: 'dshgc-select dshgc-dialog-input',
+                value: dialog.remote ?? '',
+                'aria-label': t('pushDialog.remote'),
+                disabled: busy || dialog.loading === true,
+                onChange: event => {
+                  onField('remote', event.target.value)
+                  if (scoped && typeof onPushTarget === 'function') onPushTarget({ remote: event.target.value })
+                },
+              },
+                ...remotes.map(remote => h('option', { key: remote, value: remote }, remote)),
+              ),
+            ),
+            data === null || data === undefined || !scoped ? null : h('div', { className: 'dshgc-modal-field' },
+              h('label', { className: 'dshgc-modal-label' }, t('pushDialog.targetBranch')),
+              h('input', {
+                className: 'dshgc-dialog-input',
+                value: targetBranch,
+                placeholder: data.branch,
+                spellCheck: false,
+                list: 'dshgc-push-branches',
+                'aria-label': t('pushDialog.targetBranch'),
+                disabled: busy || dialog.loading === true,
+                onChange: event => { onField('targetBranch', event.target.value) },
+                onBlur: () => { if (typeof onPushTarget === 'function') onPushTarget() },
+                onKeyDown: event => {
+                  if (event.key !== 'Enter') return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  if (typeof onPushTarget === 'function') onPushTarget()
+                },
+              }),
+              h('datalist', { id: 'dshgc-push-branches' },
+                ...remoteBranches.map(name => h('option', { key: name, value: name }))),
             ),
             data !== null && data !== undefined && data.rejected === true
               ? h('div', { className: 'dshgc-banner dshgc-banner-warn' },
-                t(data.firstPush === true ? 'pushDialog.firstRejected' : 'pushDialog.rejected', { branch: data.branch }))
+                t(data.firstPush === true ? 'pushDialog.firstRejected' : 'pushDialog.rejected', {
+                  branch: data.to === undefined || data.to === null || data.to === '' ? data.branch : (data.remoteBranch ?? data.branch),
+                }))
               : null,
             data === null || data === undefined ? null : h('div', { className: 'dshgc-compare-commits' },
               h('div', { className: 'dshgc-branch-title' }, t('pushDialog.commits', { count: commits.length })),
@@ -5340,18 +5761,6 @@ window.__ModuleLoader__.load({
                 h('span', null, commit.subject),
                 h('span', { className: 'dshgc-branch-sub' }, `${commit.author} ${commit.date}`),
               )),
-            ),
-            data === null || data === undefined || remotes.length <= 1 ? null : h('div', { className: 'dshgc-modal-field' },
-              h('label', { className: 'dshgc-modal-label' }, t('pushDialog.remote')),
-              h('select', {
-                className: 'dshgc-select dshgc-dialog-input',
-                value: dialog.remote ?? '',
-                'aria-label': t('pushDialog.remote'),
-                disabled: busy,
-                onChange: event => { onField('remote', event.target.value) },
-              },
-                ...remotes.map(remote => h('option', { key: remote, value: remote }, remote)),
-              ),
             ),
             data === null || data === undefined ? null : h('label', { className: 'dshgc-check dshgc-modal-check' },
               h('input', {
@@ -5365,7 +5774,9 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button',
                 className: dialog.force === true ? 'dshgc-danger' : 'dshgc-primary',
-                disabled: busy || dialog.loading === true,
+                disabled: busy || dialog.loading === true
+                  || (typeof dialog.to === 'string' && dialog.to !== ''
+                    && (data === null || data === undefined || String(dialog.error ?? '') !== '')),
                 onClick: onSubmit,
               }, busy ? t('sync.push') : t('pushDialog.go')),
             ),
@@ -5375,7 +5786,7 @@ window.__ModuleLoader__.load({
       // prompt and confirm share the small form.
       const options = Array.isArray(dialog.select) ? dialog.select : null
       return h('div', { className: 'dshgc-modal-mask', role: 'dialog', 'aria-modal': true, 'aria-label': title, onClick: onCancel },
-        h('div', { className: 'dshgc-modal', onClick: event => event.stopPropagation() },
+        h('div', { className: 'dshgc-modal dshgc-modal-form', onClick: event => event.stopPropagation() },
           h('div', { className: 'dshgc-modal-title' }, title),
           dialog.body ? h('div', { className: 'dshgc-modal-body' }, dialog.body) : null,
           dialog.hint ? h('div', { className: 'dshgc-modal-body' }, dialog.hint) : null,
@@ -5411,12 +5822,29 @@ window.__ModuleLoader__.load({
                   onSubmit()
                 },
               }),
+          dialog.kind === 'tag' ? h('div', { className: 'dshgc-modal-field' },
+            h('label', { className: 'dshgc-modal-label' }, t('prompt.tagMessage')),
+            h('input', {
+              className: 'dshgc-dialog-input',
+              value: dialog.message ?? '',
+              placeholder: t('prompt.tagMessage'),
+              spellCheck: false,
+              'aria-label': t('prompt.tagMessage'),
+              onChange: event => { onField('message', event.target.value) },
+              onKeyDown: event => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                event.stopPropagation()
+                onSubmit()
+              },
+            }),
+          ) : null,
           h('div', { className: 'dshgc-modal-actions' },
             h('button', { type: 'button', className: 'dshgc-secondary', onClick: onCancel }, t('op.cancel')),
             h('button', {
               type: 'button',
               className: dialog.danger === true ? 'dshgc-danger' : 'dshgc-primary',
-              disabled: busy || (dialog.kind === 'prompt' && String(dialog.value ?? '').trim() === ''),
+              disabled: busy || ((dialog.kind === 'prompt' || dialog.kind === 'tag') && String(dialog.value ?? '').trim() === ''),
               onClick: onSubmit,
             }, dialog.confirm ?? t('op.confirm')),
           ),
@@ -5796,7 +6224,7 @@ window.__ModuleLoader__.load({
 .dshgc-dircount{font-size:11px;color:var(--dsw-alias-label-tertiary)}
 .dshgc-modal-mask{position:absolute;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;background:var(--dsw-alias-bg-scrim)}
 .dshgc-root{position:relative}
-.dshgc-modal{width:min(360px,90%);max-height:80%;overflow:auto;padding:16px;border-radius:10px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);display:flex;flex-direction:column;gap:10px}
+.dshgc-modal{width:min(360px,90%);max-height:80%;box-sizing:border-box;overflow-y:auto;overflow-x:hidden;padding:16px;border-radius:10px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);box-shadow:0 12px 32px rgba(0,0,0,.28);display:flex;flex-direction:column;gap:10px}
 .dshgc-modal-title{font-weight:600;font-size:14px}
 .dshgc-modal-body{font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary)}
 .dshgc-modal-list{margin:0;padding-left:18px;font-size:12px;color:var(--dsw-alias-label-tertiary);max-height:160px;overflow:auto}
@@ -5817,12 +6245,12 @@ window.__ModuleLoader__.load({
 .dshgc-branch-mark{display:inline-flex;flex:none;align-items:center}
 .dshgc-branch-pop{position:absolute;top:44px;left:var(--dshgc-pop-left,14px);z-index:35;display:flex;flex-direction:column;gap:1px;width:var(--dshgc-pop-width,min(460px,calc(100% - 28px)));max-height:min(440px,62%);overflow:auto;padding:8px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-2);box-shadow:0 10px 28px rgba(0,0,0,.28)}
 .dshgc-branch-pop-filter{top:var(--dshgc-pop-top,76px);width:var(--dshgc-pop-width,260px);max-height:min(360px,52%)}
-.dshgc-branch-search{width:100%;height:28px;margin-bottom:4px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px}
+.dshgc-branch-search{width:100%;box-sizing:border-box;height:28px;margin-bottom:4px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px}
 .dshgc-branch-search:focus{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-1px}
 .dshgc-branch-group{display:flex;flex-direction:column;gap:1px;padding-top:5px;margin-top:5px;border-top:1px solid var(--dsw-alias-border-l1)}
 .dshgc-branch-group-top{padding-top:0;margin-top:0;border-top:0}
 .dshgc-branch-title{padding:2px 6px;font-size:11px;color:var(--dsw-alias-label-tertiary)}
-.dshgc-branch-row{display:flex;align-items:center;gap:6px;width:100%;min-width:0;padding:4px 6px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;text-align:left;cursor:pointer}
+.dshgc-branch-row{display:flex;align-items:center;gap:6px;width:100%;min-width:0;box-sizing:border-box;padding:4px 6px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;text-align:left;cursor:pointer}
 /* Remote branches nest under a foldable remote-name folder, IDEA-style. */
 .dshgc-branch-row-nested{padding-left:26px}
 .dshgc-branch-remote-head{color:var(--dsw-alias-label-secondary);font-weight:500}
@@ -5843,12 +6271,18 @@ window.__ModuleLoader__.load({
 .dshgc-branch-op:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .dshgc-branch-op:disabled{opacity:.45;cursor:default}
 .dshgc-branch-op-danger{color:var(--dsw-alias-state-error-primary)}
+/* The history row's context menu floats at the pointer, above the log. */
+.dshgc-commit-menu{position:absolute;z-index:37;display:flex;flex-direction:column;gap:1px;min-width:190px;max-width:min(320px,calc(100% - 16px));max-height:min(420px,calc(100% - 16px));overflow:auto;padding:5px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-2);box-shadow:0 10px 28px rgba(0,0,0,.28)}
+.dshgc-commit-menu-item{padding:5px 10px}
+.dshgc-commit-menu-sep{height:1px;margin:4px 6px;background:var(--dsw-alias-border-l1)}
 /* A merge or rebase that stopped halfway must be visible, not guessed at. */
 .dshgc-banner-warn{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-label-primary)}
 .dshgc-banner-text{flex:1 1 220px;min-width:0}
 .dshgc-modal-wide{width:min(560px,94%)}
+.dshgc-modal-form{width:min(420px,92%)}
 .dshgc-modal-actions-between{justify-content:space-between;width:100%}
-.dshgc-dialog-input{width:100%;height:28px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px}
+.dshgc-dialog-input{width:100%;box-sizing:border-box;height:28px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px}
+.dshgc-select.dshgc-dialog-input{max-width:none;width:100%}
 .dshgc-dialog-input:focus{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-1px}
 /* The remote table: name, URL, and one remove control per row. */
 .dshgc-remote-head,.dshgc-remote-row{display:grid;grid-template-columns:120px minmax(0,1fr) 30px 30px;gap:6px;align-items:center}

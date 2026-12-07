@@ -54,7 +54,7 @@ function loadHelpers() {
   const names = [
     'statusLabel', 'statusCode', 'splitFiles', 'buildTree', 'pathParts', 'emptyState', 'PanelIcon', 'Chevron',
     'renderPreview', 'renderLines', 'hasWorkingTreeContent', 'renderBody', 'renderHistory', 'graphRows', 'graphCell', 'GitCommitSettingsCard',
-    'renderCommitDetail', 'diffPlacementOptions', 'panelPlacementOptions', 'renderSeatSwitcher', 'sendDiffToSeat',
+    'renderCommitDetail', 'renderCommitMenu', 'diffPlacementOptions', 'panelPlacementOptions', 'renderSeatSwitcher', 'sendDiffToSeat',
     'opensDiffOnDblClick',
     'diffFloatRect', 'floatSized', 'markFloatSized', 'findDiffTabRecord', 'seatSessionId',
     'diffText', 'changeBlocks', 'renderBridge',
@@ -847,6 +847,31 @@ assert.equal(promptConfirm.props.disabled, true, 'an empty name cannot be submit
 promptInput.props.onKeyDown({ key: 'Enter', preventDefault: () => {}, stopPropagation: () => promptCalls.push(['stopped']) })
 assert.deepEqual(promptCalls.slice(1), [['stopped'], ['submit']], 'Enter submits once, and never reaches the panel handler')
 
+// The tag form adds the optional message that turns a tag annotated.
+const tagCalls = []
+const tagDialog = ui.renderBranchDialog({
+  t,
+  busy: false,
+  dialog: { kind: 'tag', title: 'prompt.newTag', label: 'prompt.tagName', hint: 'prompt.tagAt', value: 'v1.0', message: '', extra: { action: 'create', rev: 'abc1234' } },
+  onField: (field, value) => tagCalls.push([field, value]),
+  onRow: () => {},
+  onSubmit: () => tagCalls.push(['submit']),
+  onCancel: () => {},
+})
+const tagInputs = elements(tagDialog, 'input')
+assert.equal(tagInputs.length, 2, 'name plus an optional message')
+assert.equal(tagInputs[1].props['aria-label'], 'prompt.tagMessage')
+tagInputs[1].props.onChange({ target: { value: 'release 1.0' } })
+assert.deepEqual(tagCalls.at(-1), ['message', 'release 1.0'], 'the message writes back')
+const emptyTagName = ui.renderBranchDialog({
+  t,
+  busy: false,
+  dialog: { kind: 'tag', title: 'prompt.newTag', label: 'prompt.tagName', value: '', message: '' },
+  onField: () => {}, onRow: () => {}, onSubmit: () => {}, onCancel: () => {},
+})
+assert.equal(elements(emptyTagName, 'button').find(node => node.props.className === 'dshgc-primary').props.disabled, true,
+  'a tag needs a name before it can be created')
+
 assert.equal(ui.renderBranchDialog({ t, dialog: null, busy: false, onField: () => {}, onRow: () => {}, onSubmit: () => {}, onCancel: () => {} }), null)
 
 // ---- push dialog: preview list, remote picker, force switch ----
@@ -915,6 +940,55 @@ const soloPush = ui.renderBranchDialog({
 })
 assert.deepEqual(elements(soloPush, 'select'), [], 'one remote needs no picker')
 assert.ok(elements(soloPush, 'div').some(node => node.props.className === 'dshgc-branch-note'), 'an empty queue is stated')
+
+// "Push all up to here" names the target remote branch and lets the user edit it.
+const upToCalls = []
+const upToPush = ui.renderBranchDialog({
+  t,
+  busy: false,
+  dialog: {
+    kind: 'push', title: 'pushDialog.titleUpTo', loading: false, error: '', remote: 'origin', force: false,
+    to: 'abc1234def', targetBranch: 'main',
+    data: {
+      branch: 'main', remoteBranch: 'main', remote: 'origin', upstream: 'origin/main', rejected: false, firstPush: false,
+      remotes: ['origin', 'fork'], to: 'abc1234def', remoteBranches: ['main', 'release'],
+      commits: [{ hash: 'abc1234', author: 'Test', date: '2026-12-01', subject: 'one to go' }],
+    },
+  },
+  onField: (field, value) => upToCalls.push([field, value]),
+  onPushTarget: patch => upToCalls.push(['preview', patch ?? null]),
+  onRow: () => {}, onSubmit: () => {}, onCancel: () => {},
+})
+const upToText = JSON.stringify(upToPush)
+assert.ok(upToText.includes('pushDialog.upTo'), 'the summary states the partial push')
+assert.ok(upToText.includes('abc1234'), 'the stopping commit is named')
+const targetInput = elements(upToPush, 'input').find(node => node.props['aria-label'] === 'pushDialog.targetBranch')
+assert.ok(targetInput, 'the scoped dialog offers a target branch')
+assert.equal(targetInput.props.value, 'main', 'and starts on the branch the Host picked')
+const targetList = elements(upToPush, 'datalist')[0]
+assert.deepEqual(elements(targetList, 'option').map(node => node.props.value), ['main', 'release'],
+  'existing remote branches are offered as suggestions')
+targetInput.props.onChange({ target: { value: 'release' } })
+assert.deepEqual(upToCalls.at(-1), ['targetBranch', 'release'], 'typing the branch writes back')
+targetInput.props.onBlur()
+assert.deepEqual(upToCalls.at(-1), ['preview', null], 'leaving the field refreshes the preview')
+const upToRemote = elements(upToPush, 'select')[0]
+upToRemote.props.onChange({ target: { value: 'fork' } })
+assert.deepEqual(upToCalls.slice(-2), [['remote', 'fork'], ['preview', { remote: 'fork' }]],
+  'switching the remote re-targets and refreshes the preview')
+// A Host that ignored `to` leaves no scoped preview, so the action is blocked
+// rather than silently turning into a full-branch push.
+const unscopedPush = ui.renderBranchDialog({
+  t,
+  busy: false,
+  dialog: {
+    kind: 'push', title: 'pushDialog.titleUpTo', loading: false, error: 'pushDialog.unsupported',
+    remote: 'origin', force: false, to: 'abc1234', data: null,
+  },
+  onField: () => {}, onRow: () => {}, onSubmit: () => {}, onCancel: () => {},
+})
+assert.equal(elements(unscopedPush, 'button').find(node => node.props.className === 'dshgc-primary').props.disabled, true,
+  'a scoped push without its preview cannot run')
 
 // A remote call that sits on git's timeout has to read as work, not a frozen panel.
 assert.equal(ui.renderOpProgress({ busy: false, label: 'verb.fetch', cancelable: true, onCancel: () => {}, t }), null, 'an idle panel shows no bar')
@@ -999,6 +1073,57 @@ assert.equal(historyRows[1].props.title, undefined, 'no double-click hint on a c
 const dblHistory = ui.renderHistory({ ...historyView, externalDiff: true, openOnDblClick: true })
 const dblRows = elements(dblHistory, 'div').filter(node => String(node.props.className).includes('dshgc-history-row'))
 assert.equal(dblRows[1].props.onDoubleClick, undefined, 'an external seat changes nothing for commit rows')
+
+// Right-clicking a commit opens IDEA's commit menu as a floating panel.
+const menuCalls = []
+const menuActions = []
+const menuView = {
+  ...historyView,
+  onCommitMenu: (commit, event) => menuCalls.push([commit.hash, event.clientX, event.clientY]),
+  commitMenu: { hash: 'aaa1111', fullHash: 'aaa1111bbb2222', x: 120, y: 160 },
+  commitMenuRef: { current: null },
+  onCommitMenuAction: id => menuActions.push(id),
+  commitMenuBusy: false,
+}
+const menuTree = ui.renderHistory(menuView)
+const menuRow = elements(menuTree, 'div').filter(node => String(node.props.className).includes('dshgc-history-row'))[0]
+assert.equal(typeof menuRow.props.onContextMenu, 'function', 'a commit row answers the right click')
+menuRow.props.onContextMenu({ preventDefault: () => {}, clientX: 120, clientY: 160 })
+assert.deepEqual(menuCalls, [['aaa1111', 120, 160]], 'the right click names the row and the pointer')
+const commitMenu = elements(menuTree, 'div').find(node => node.props.className === 'dshgc-commit-menu')
+assert.ok(commitMenu, 'the menu floats at the pointer')
+assert.deepEqual(commitMenu.props.style, { left: '120px', top: '160px' })
+assert.equal(commitMenu.props['aria-label'], 'history.commitMenu')
+const menuItems = elements(commitMenu, 'button')
+assert.deepEqual(menuItems.map(item => item.children[0]),
+  ['history.copyRevision', 'branch.new', 'history.newTag', 'history.cherryPick', 'history.revert', 'history.pushUpTo', 'history.reset'],
+  'copy, branch and tag lead; the branch-moving operations follow')
+assert.equal(elements(commitMenu, 'div').filter(node => node.props.className === 'dshgc-commit-menu-sep').length, 3,
+  'the operations sit in the same four groups IDEA uses')
+assert.deepEqual(menuItems.map(item => item.props.disabled), [false, false, false, false, false, false, false])
+menuItems[0].props.onClick()
+menuItems[6].props.onClick()
+assert.deepEqual(menuActions, ['copyRevision', 'reset'], 'each entry runs its own operation')
+const busyMenu = ui.renderCommitMenu({
+  t,
+  menu: { hash: 'aaa1111', x: 10, y: 20 },
+  busy: true,
+  menuRef: { current: null },
+  onAction: () => {},
+})
+assert.deepEqual(elements(busyMenu, 'button').map(item => item.props.disabled),
+  [true, true, true, true, true, true, true], 'an operation already running disables the entries')
+// A detached HEAD keeps the safe entries: copy, new branch and new tag.
+const detachedTree = ui.renderHistory({ ...menuView, detached: true })
+const detachedMenu = elements(detachedTree, 'div').find(node => node.props.className === 'dshgc-commit-menu')
+assert.deepEqual(elements(detachedMenu, 'button').map(item => item.children[0]),
+  ['history.copyRevision', 'branch.new', 'history.newTag'], 'a detached HEAD drops the branch-moving entries')
+// Without a handler (or a right-click state) no menu is drawn at all.
+const noMenuView = ui.renderHistory({ ...historyView, onCommitMenu: undefined })
+const noMenuRow = elements(noMenuView, 'div').filter(node => String(node.props.className).includes('dshgc-history-row'))[0]
+assert.equal(noMenuRow.props.onContextMenu, undefined, 'a row without a handler offers no menu')
+assert.equal(elements(noMenuView, 'div').some(node => node.props.className === 'dshgc-commit-menu'), false,
+  'and no menu is drawn without a right-click state')
 
 // A next page is offered while the host says there is more.
 const moreButton = elements(historyTree, 'button').find(node => node.props.className === 'dshgc-retry dshgc-history-more')

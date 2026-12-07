@@ -69,11 +69,18 @@ The panel in practice — the file list and the two-pane diff:
     and committing them like any other change; abandoning a squash merge hands the squashed changes
     back to the working tree instead of dropping them.
 13. The clock icon at the right end of the header opens the **commit history**: the left column lists commits (200 by default, **load more** appends 100 at a time) with a branch graph (lanes, dots, merge/fork connectors); clicking a commit shows its message, body and changed files, and clicking a file shows that commit's read-only two-pane diff (panes labelled by the parent's and the commit's short hashes, **back to the commit** returns to the file list). The history toolbar is the IDE filter row — text-or-hash search, branch, user, date (today / last 7 / 30 days) and path — each growing an **×** to clear it while it holds a value. The branch filter reuses the branch popup (search, local/remote groups, foldable remote folders) and starts **unselected** (every branch); the picked row carries a ✓ and clicking it again clears it, while the user/date dropdowns' grey placeholder is the unselected state (= all). Entering history always resets the filters. History stays reachable with a clean working tree and reloads after a successful pull or merge. The commit detail and diff follow **File diff location** (with an external seat, double-click a file row to open its diff).
-14. The commit detail's header carries the three operations IDEA's history menu offers: **cherry-pick
-    onto this branch** and **revert this commit** run at once (a conflict lands in the banner from
-    point 12), while **reset current branch…** asks for soft / mixed / hard first, and hard adds a
-    second, cannot-be-undone confirmation (it discards untracked files too). None of them show up on
-    a detached HEAD.
+14. The commit detail's header and a **right-click** on any history row both carry the three operations
+    IDEA's history menu offers: **cherry-pick onto this branch** and **revert this commit** run at once
+    (a conflict lands in the banner from point 12), while **reset current branch…** asks for soft /
+    mixed / hard first, and hard adds a second, cannot-be-undone confirmation (it discards untracked
+    files too). The right-click menu is the wider IDEA shape: **copy revision number** (the full hash),
+    **new branch…**, **new tag…** (an empty message makes a lightweight tag, a filled one an annotated
+    tag), **cherry-pick onto this branch**, **revert this commit**, **push all up to here**, and
+    **reset current branch…**. **Push all up to here** opens the same push dialog with a **target remote** and
+    **target branch** picker: it moves that remote branch only as far as the clicked commit and leaves
+    later commits local. The menu opens at
+    the pointer and closes on an outside click or Esc. On a detached HEAD only copy, new branch and
+    new tag remain; the detail header keeps hiding the branch-moving operations.
 15. **Push** no longer pushes straight away: the toolbar button and the branch popup both open a push
     dialog listing the commits about to leave, a target-remote dropdown (only when there is more than
     one remote), and a **force push (--force-with-lease)** switch. The dialog warns when the remote
@@ -170,7 +177,7 @@ never runs `git add -A` outside the selected paths.
   and skips React re-rendering, so thousands of rows or diff lines follow the cursor without
   stuttering.
 - The HTTP surface is `POST /dsh-git-commit/api/<status|preview|diff|commit|discover|init|read|
-  write|rollback|config|branches|fetch|pull|push|checkout|branch|merge|cherryPick|revert|reset|rebase|compare|log|show|
+  write|rollback|config|branches|fetch|pull|push|checkout|branch|tag|merge|cherryPick|revert|reset|rebase|compare|log|show|
   tracking|stash|remotes|remote|cancel>` on DSH's own web server, JSON-only. Every request passes DSH's
   admission check first: the route registers with `auth: 'required'`, so the host's web service
   authenticates it before dispatch, and the plugin additionally calls `ctx.connection`'s
@@ -185,19 +192,24 @@ never runs `git add -A` outside the selected paths.
   an ssh URL is rejected as a bad request.
 - The history view: `log` answers 200 commits by default (`limit` 1–1000, `skip` pages, one extra row
   decides whether a next page exists); an omitted `ref` means `--all` (every branch), pass `HEAD` for the current branch
-  only; `show` answers one commit's subject, body, parents and changed files (a merge is
-  compared against its first parent, a root commit lists its whole tree as additions); `preview` with
-  a `rev` answers that commit's own diff, marked `readOnly`, and the panel never writes it back to
-  the working tree.
+  only, and every row carries both the short `hash` and the full `fullHash`; `show` answers one commit's
+  subject, body, parents and changed files (a merge is compared against its first parent, a root commit
+  lists its whole tree as additions); `preview` with a `rev` answers that commit's own diff, marked
+  `readOnly`, and the panel never writes it back to the working tree.
 - The history operations: `cherryPick` / `revert` take a `hash` or `hashes` (applied in order) plus
   `action: 'continue' | 'abort'` for an operation stopped on conflicts; `reset` takes `mode`
   (soft/mixed/hard) and `rev`, a hard reset also removes untracked files and answers with the short
-  hash HEAD landed on. All three ride the cancellable sync path. `commit` with `amend: true` runs
+  hash HEAD landed on. All three ride the cancellable sync path. `tag` takes `action: 'create'`,
+  `name`, `rev` and an optional `message`: no message runs `git tag`, a message runs `git tag -a -m`,
+  and duplicate or invalid names are left to git to refuse. `commit` with `amend: true` runs
   `git commit --amend`; an empty message keeps the last commit's message (`--no-edit`), and amending
   a repository without commits fails with `nothing-to-amend`. `push` with `preview: true` only answers
   what the push dialog shows (branch, remotes, default target, pending commits, whether a plain push
   would be rejected) and touches nothing; the real push takes `force` (--force-with-lease) and
-  `remote` (the first push to it also sets the upstream). `merge` with `squash: true` runs
+  `remote` (the first push to it also sets the upstream). `push` also takes `to` (any commit) and `branch` (the
+  destination remote branch): it moves that branch only up to the chosen commit and leaves later
+  commits local; without `branch` the upstream name is used, and pushing to another branch leaves the
+  current tracking link alone. A first push to the branch's own name links the upstream. `merge` with `squash: true` runs
   `git merge --squash`, and its `action: 'abort'` returns the squashed changes to the working tree.
 - The `config` route answers the `placement` the Host currently resolves, so a client that cannot
   reach the configuration form still mounts in the right seat.

@@ -760,6 +760,8 @@ console.log('SMOKE8 OK')
   assert.equal(page.commits.length, 2)
   assert.equal(page.hasMore, false)
   assert.equal(page.commits[0].hash, secondHash)
+  assert.equal(page.commits[0].fullHash, run9(['rev-parse', 'HEAD']).trim(),
+    'the row carries the full hash for Copy revision number')
   assert.equal(page.commits[0].subject, 'second commit')
   assert.equal(page.commits[0].author, 'Test')
   assert.match(page.commits[0].date, /^\d{4}-\d{2}-\d{2}$/)
@@ -1124,6 +1126,22 @@ console.log('SMOKE9 OK')
   assert.ok(squashAbort.status.files.some(file => file.path === 's3.txt'), 'the squashed change survives the abort')
   await apiA('rollback', { cwd: dirA, paths: ['s3.txt'] })
 
+  // ---- tags ---- (lightweight without a message, annotated with one)
+  const tagTarget = headA('%H')
+  const lightTag = await apiA('tag', { cwd: dirA, action: 'create', name: 'v0.1.0', rev: tagTarget })
+  assert.equal(lightTag.hash, tagTarget)
+  assert.equal(lightTag.annotated, false)
+  assert.equal(runA(['cat-file', '-t', 'refs/tags/v0.1.0']).trim(), 'commit', 'an empty message stays lightweight')
+  const annotatedTag = await apiA('tag', { cwd: dirA, action: 'create', name: 'v0.2.0', rev: tagTarget, message: 'release notes' })
+  assert.equal(annotatedTag.annotated, true)
+  assert.equal(runA(['cat-file', '-t', 'refs/tags/v0.2.0']).trim(), 'tag', 'a message makes an annotated tag')
+  assert.match(runA(['tag', '-n', 'v0.2.0']), /release notes/)
+  assert.ok((await apiA('branches', { cwd: dirA })).tags.some(tag => tag.name === 'v0.1.0'))
+  assert.equal((await failsA('tag', { cwd: dirA, action: 'create', name: 'v0.1.0', rev: tagTarget })).code, 'tag-failed')
+  assert.equal((await failsA('tag', { cwd: dirA, action: 'create', name: '--bad' })).code, 'bad-ref')
+  assert.equal((await failsA('tag', { cwd: dirA, action: 'create', name: 'v9', rev: 'no-such' })).code, 'unknown-revision')
+  assert.equal((await failsA('tag', { cwd: dirA, action: 'remove', name: 'v0.1.0' })).code, 'bad-request')
+
   // ---- push preview + remote switch ---- (back on main, away from rst)
   runA(['checkout', '-q', 'main'])
   const remoteDir = await mkdtemp(join(tmpdir(), 'dshgc-pushremote-'))
@@ -1142,6 +1160,70 @@ console.log('SMOKE9 OK')
   // remote tip once the push created it.
   const previewFork = await apiA('push', { cwd: dirA, preview: true, remote: 'fork' })
   assert.equal(previewFork.rejected, false, 'fork holds exactly what main holds now')
+
+  // ---- push all up to here ---- (the remote stops at the chosen commit)
+  const baseBefore = runA(['rev-parse', 'HEAD']).trim()
+  await writeFile(join(dirA, 'p1.txt'), 'p1\n')
+  await apiA('commit', { cwd: dirA, message: 'push one', paths: ['p1.txt'] })
+  const pushOne = headA('%H')
+  await writeFile(join(dirA, 'p2.txt'), 'p2\n')
+  await apiA('commit', { cwd: dirA, message: 'push two', paths: ['p2.txt'] })
+  const upToPreview = await apiA('push', { cwd: dirA, preview: true, to: pushOne })
+  assert.equal(upToPreview.to, pushOne)
+  assert.equal(upToPreview.remoteBranch, 'main')
+  assert.deepEqual(upToPreview.commits.map(commit => commit.subject), ['push one'],
+    'the preview lists only the commits up to the chosen one')
+  assert.equal(upToPreview.rejected, false)
+  const upToPush = await apiA('push', { cwd: dirA, to: pushOne })
+  assert.equal(upToPush.setUpstream, false, 'the branch already tracked its remote')
+  assert.equal(
+    execFileSync('git', ['--git-dir', remoteDir, 'rev-parse', 'main'], { encoding: 'utf8' }).trim(),
+    pushOne,
+    'the remote branch stopped at the chosen commit',
+  )
+  assert.equal((await apiA('status', { cwd: dirA })).repo.ahead, 1, 'the later commit stays local')
+  // The destination branch is the caller's choice, not only the upstream name.
+  const releasePreview = await apiA('push', { cwd: dirA, preview: true, to: pushOne, branch: 'release' })
+  assert.equal(releasePreview.remoteBranch, 'release', 'the preview honours the named target branch')
+  assert.ok(releasePreview.remoteBranches.includes('main'), 'the dialog gets the remote branch list')
+  const releasePush = await apiA('push', { cwd: dirA, to: pushOne, branch: 'release' })
+  assert.equal(releasePush.setUpstream, false, 'pushing elsewhere leaves the tracked branch alone')
+  assert.equal((await apiA('branches', { cwd: dirA })).upstream, 'fork/main')
+  assert.equal(
+    execFileSync('git', ['--git-dir', remoteDir, 'rev-parse', 'release'], { encoding: 'utf8' }).trim(),
+    pushOne,
+    'the chosen commit landed on the named remote branch',
+  )
+  const releaseAhead = await apiA('push', { cwd: dirA, preview: true, to: headA('%H'), branch: 'release' })
+  assert.deepEqual(releaseAhead.commits.map(commit => commit.subject), ['push two'],
+    'the preview compares against the chosen target branch, not the upstream')
+  assert.equal((await failsA('push', { cwd: dirA, preview: true, to: pushOne, branch: '--bad' })).code, 'bad-ref')
+  // The remote now holds later work than an older target: a plain push is refused.
+  const stalePreview = await apiA('push', { cwd: dirA, preview: true, to: baseBefore })
+  assert.equal(stalePreview.rejected, true, 'a non-fast-forward partial push is flagged')
+  assert.equal((await failsA('push', { cwd: dirA, to: baseBefore })).code, 'push-failed')
+  assert.equal((await failsA('push', { cwd: dirA, preview: true, to: 'no-such' })).code, 'unknown-revision')
+  assert.equal((await failsA('push', { cwd: dirA, preview: true, to: 'sq2' })).code, 'not-on-branch',
+    'only commits on the current branch can be pushed up to')
+  // A first partial push on an untracked branch links its upstream afterwards.
+  runA(['checkout', '-q', '-b', 'partial'])
+  await writeFile(join(dirA, 'partial1.txt'), 'part 1\n')
+  await apiA('commit', { cwd: dirA, message: 'partial one', paths: ['partial1.txt'] })
+  const partialOne = headA('%H')
+  await writeFile(join(dirA, 'partial2.txt'), 'part 2\n')
+  await apiA('commit', { cwd: dirA, message: 'partial two', paths: ['partial2.txt'] })
+  const partialPreview = await apiA('push', { cwd: dirA, preview: true, to: partialOne })
+  assert.equal(partialPreview.firstPush, true)
+  assert.equal(partialPreview.remoteBranch, 'partial')
+  const partialPush = await apiA('push', { cwd: dirA, to: partialOne })
+  assert.equal(partialPush.setUpstream, true, 'the first partial push creates the upstream')
+  assert.equal((await apiA('branches', { cwd: dirA })).upstream, 'fork/partial')
+  assert.equal(
+    execFileSync('git', ['--git-dir', remoteDir, 'rev-parse', 'partial'], { encoding: 'utf8' }).trim(),
+    partialOne,
+  )
+  runA(['checkout', '-q', 'main'])
+
   await rm(remoteDir, { recursive: true, force: true })
   runA(['remote', 'remove', 'fork'])
 

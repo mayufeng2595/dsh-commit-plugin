@@ -247,6 +247,8 @@ async function handleRequest(req, res, settings, touchedBySession, ctx) {
       data = await checkoutOf(payload.cwd, payload.sessionId, payload.rev, payload.smart, settings, touchedBySession)
     } else if (method === 'branch') {
       data = await branchOf(payload.cwd, payload.sessionId, payload, settings, touchedBySession)
+    } else if (method === 'tag') {
+      data = await tagOf(payload.cwd, payload, settings)
     } else if (method === 'merge') {
       data = await mergeOf(payload.cwd, payload.sessionId, payload, settings, touchedBySession)
     } else if (method === 'cherryPick') {
@@ -1834,13 +1836,17 @@ async function commitOf(cwd, sessionId, message, paths, settings, touchedBySessi
  * Push the current branch to its configured upstream.
  * @param {string} root - repository root.
  * @param {object} settings - normalized row configuration.
- * @param {{ force?: boolean, remote?: string, setUpstream?: boolean }} [options] -
+ * @param {{ force?: boolean, remote?: string, setUpstream?: boolean, to?: string, branch?: string }} [options] -
  *   `force` asks for `--force-with-lease`, `setUpstream: false` refuses a branch
- *   that has no upstream yet instead of creating one, and `remote` names the
- *   remote to create it on.
+ *   that has no upstream yet instead of creating one, `remote` names the
+ *   remote to create it on, `to` stops at that commit, and `branch` picks the
+ *   destination remote branch for that scoped push.
  * @returns {Promise<object>} push outcome, with git's own output when it ran.
  */
 async function pushOf(root, settings, options = {}) {
+  if (typeof options.to === 'string' && options.to.trim() !== '') {
+    return await pushUpToOf(root, settings, options, options.to.trim())
+  }
   const branch = await currentBranch(root, settings)
   if (await upstreamOf(root, branch, settings) === '') {
     if (options.setUpstream === false) {
@@ -1877,6 +1883,72 @@ async function pushOf(root, settings, options = {}) {
     return { ok: false, code: 'push-failed', error: textOf(result) || 'git push failed' }
   }
   return { ok: true, output: textOf(result) }
+}
+
+/**
+ * Push everything up to one commit, leaving later commits local.
+ *
+ * A SHA source lets git move the remote branch only as far as the chosen
+ * commit. It is rejected when the remote already holds later work, unless the
+ * caller forces; a first push links the branch's upstream afterwards because
+ * `git push -u` does not track a hash refspec.
+ * @param {string} root - repository root.
+ * @param {object} settings - normalized row configuration.
+ * @param {{ force?: boolean, remote?: string, branch?: string }} options - force switch,
+ *   destination remote, and destination branch.
+ * @param {string} to - the commit the push stops at.
+ * @returns {Promise<object>} push outcome, with git's own output when it ran.
+ */
+async function pushUpToOf(root, settings, options, to) {
+  const branch = await currentBranch(root, settings)
+  if (branch === '') {
+    return { ok: false, code: 'detached', error: 'HEAD is detached, so there is no branch to push' }
+  }
+  const name = revName(to, 'revision')
+  const verified = await runGit(root, ['rev-parse', '--verify', '--quiet', `${name}^{commit}`], undefined, settings)
+  if (verified.code !== 0) {
+    return { ok: false, code: 'unknown-revision', error: `${name} does not resolve to a commit` }
+  }
+  const commit = verified.stdout.trim()
+  const ancestor = await runGit(root, ['merge-base', '--is-ancestor', commit, branch], undefined, settings)
+  if (ancestor.code !== 0) {
+    return { ok: false, code: 'not-on-branch', error: 'the selected commit is not an ancestor of the current branch' }
+  }
+  const upstream = await upstreamOf(root, branch, settings)
+  const slash = upstream.indexOf('/')
+  const upstreamRemote = slash > 0 ? upstream.slice(0, slash) : ''
+  const upstreamBranch = slash > 0 ? upstream.slice(slash + 1) : ''
+  const requested = typeof options.remote === 'string' ? options.remote.trim() : ''
+  const remote = requested !== ''
+    ? requested
+    : (upstreamRemote !== '' ? upstreamRemote : await pushRemoteOf(root, settings, ''))
+  if (remote === null) {
+    return { ok: false, code: 'no-remote', error: 'this repository has no remote to push to' }
+  }
+  const remoteName = revName(remote, 'remote')
+  const askedBranch = typeof options.branch === 'string' ? options.branch.trim() : ''
+  const remoteBranch = askedBranch !== ''
+    ? revName(askedBranch, 'branch')
+    : (requested !== '' && requested !== upstreamRemote
+      ? branch
+      : (upstreamBranch !== '' ? upstreamBranch : branch))
+  const args = ['push']
+  if (options.force === true) args.push('--force-with-lease')
+  args.push(remoteName, `${commit}:refs/heads/${remoteBranch}`)
+  const result = await runGit(root, args, { timeoutMs: 180_000 }, settings)
+  if (result.code !== 0) {
+    return { ok: false, code: 'push-failed', error: textOf(result) || 'git push failed' }
+  }
+  let setUpstream = false
+  // Pushing to some other branch is a one-off; only the branch's own name
+  // becomes its upstream.
+  if (upstream === '' && remoteBranch === branch) {
+    const link = await runGit(
+      root, ['branch', `--set-upstream-to=${remoteName}/${remoteBranch}`, branch], undefined, settings,
+    )
+    setUpstream = link.code === 0
+  }
+  return { ok: true, setUpstream, output: textOf(result) }
 }
 
 /**
@@ -2252,14 +2324,18 @@ async function pullOf(cwd, sessionId, strategy, settings, touchedBySession) {
 async function pushNowOf(cwd, sessionId, payload, settings, touchedBySession) {
   const root = await repoRoot(cwd, settings)
   const remote = typeof payload?.remote === 'string' ? payload.remote.trim() : ''
+  const to = typeof payload?.to === 'string' ? payload.to.trim() : ''
+  const branch = typeof payload?.branch === 'string' ? payload.branch.trim() : ''
   // The panel's push dialog previews first: this answers what would go, and
   // whether a plain push would be refused, without touching anything.
   if (payload?.preview === true) {
-    return await pushPreviewOf(root, settings, remote)
+    return await pushPreviewOf(root, settings, remote, to, branch)
   }
   const outcome = await pushOf(root, settings, {
     force: payload?.force === true,
     remote,
+    to,
+    branch,
   })
   if (outcome.ok !== true) throw new ApiError(outcome.code, outcome.error, 500)
   const status = await statusOf(root, sessionId, settings, touchedBySession)
@@ -2271,17 +2347,78 @@ async function pushNowOf(cwd, sessionId, payload, settings, touchedBySession) {
  * @param {string} root - repository root.
  * @param {object} settings - normalized row configuration.
  * @param {string} remote - a remote the caller named, or '' for the default.
+ * @param {string} to - push only up to this commit, or '' for the branch tip.
+ * @param {string} branch - the remote branch to update, or '' to derive it.
  * @returns {Promise<object>} branch, target, pending commits, and the verdicts.
  */
-async function pushPreviewOf(root, settings, remote) {
+async function pushPreviewOf(root, settings, remote, to, targetBranch) {
   const branch = await currentBranch(root, settings)
   if (branch === '') throw new ApiError('detached', 'HEAD is detached, so there is no branch to push')
   const remotes = (await runGit(root, ['remote'], undefined, settings)).stdout
     .split('\n')
     .map(line => line.trim())
     .filter(line => line !== '')
-  const target = remote !== '' ? remote : await pushRemoteOf(root, settings, '')
   const upstream = await upstreamOf(root, branch, settings)
+  const slash = upstream.indexOf('/')
+  const upstreamRemote = slash > 0 ? upstream.slice(0, slash) : ''
+  const upstreamBranch = slash > 0 ? upstream.slice(slash + 1) : ''
+  const chosen = typeof remote === 'string' ? remote.trim() : ''
+  // A `to` hash scopes the push to the commits up to and including it.
+  if (typeof to === 'string' && to.trim() !== '') {
+    const name = revName(to, 'revision')
+    const verified = await runGit(root, ['rev-parse', '--verify', '--quiet', `${name}^{commit}`], undefined, settings)
+    if (verified.code !== 0) throw new ApiError('unknown-revision', `${name} does not resolve to a commit`, 404)
+    const upTo = verified.stdout.trim()
+    const ancestor = await runGit(root, ['merge-base', '--is-ancestor', upTo, branch], undefined, settings)
+    if (ancestor.code !== 0) {
+      throw new ApiError('not-on-branch', 'the selected commit is not an ancestor of the current branch', 400)
+    }
+    const remoteName = chosen !== ''
+      ? chosen
+      : (upstreamRemote !== '' ? upstreamRemote : await pushRemoteOf(root, settings, ''))
+    const safeRemote = remoteName === null ? null : revName(remoteName, 'remote')
+    const askedBranch = typeof targetBranch === 'string' ? targetBranch.trim() : ''
+    // The caller may name any destination branch (IDEA's Push dialog has the
+    // same target picker); without one, the branch's own upstream wins.
+    const remoteBranch = askedBranch !== ''
+      ? revName(askedBranch, 'branch')
+      : (chosen !== '' && chosen !== upstreamRemote
+        ? branch
+        : (upstreamBranch !== '' ? upstreamBranch : branch))
+    let remoteBranches = []
+    let range = upTo
+    let rejected = false
+    if (safeRemote !== null) {
+      const listed = await runGit(
+        root, ['for-each-ref', '--format=%(refname:strip=3)', `refs/remotes/${safeRemote}`], undefined, settings,
+      )
+      if (listed.code === 0) {
+        remoteBranches = listed.stdout.split('\n').map(line => line.trim())
+          .filter(name => name !== '' && name !== 'HEAD')
+      }
+      const remoteRef = `${safeRemote}/${remoteBranch}`
+      const probe = await runGit(root, ['rev-parse', '--verify', '--quiet', remoteRef], undefined, settings)
+      if (probe.code === 0) range = `${remoteRef}..${upTo}`
+      const dry = await runGit(
+        root, ['push', '--dry-run', safeRemote, `${upTo}:refs/heads/${remoteBranch}`], { timeoutMs: 60_000 }, settings,
+      )
+      rejected = dry.code !== 0 && /non-fast-forward|fetch first|rejected/i.test(textOf(dry))
+    }
+    const commits = await logRange(root, range, settings, { maxCount: 100 })
+    return {
+      branch,
+      remotes,
+      remote: safeRemote ?? '',
+      remoteBranches,
+      upstream,
+      commits,
+      rejected,
+      firstPush: upstream === '',
+      to: upTo,
+      remoteBranch,
+    }
+  }
+  const target = chosen !== '' ? chosen : await pushRemoteOf(root, settings, '')
   // Without an upstream the ref may already exist on the remote under the same
   // name; `--dry-run` reports whether git would accept it as is.
   let rejected = false
@@ -2383,6 +2520,37 @@ async function branchOf(cwd, sessionId, payload, settings, touchedBySession) {
     )
   }
   throw new ApiError('bad-request', `unknown branch action "${String(action)}"`)
+}
+
+/**
+ * Create one tag at a commit: lightweight without a message, annotated with one.
+ * @param {unknown} cwd - project directory.
+ * @param {object} payload - `action` ('create'), `name`, `rev`, and `message`.
+ * @param {object} settings - normalized row configuration.
+ * @returns {Promise<object>} the tag name, the tagged commit, and git's output.
+ */
+async function tagOf(cwd, payload, settings) {
+  const root = await repoRoot(cwd, settings)
+  if (payload?.action !== 'create') {
+    throw new ApiError('bad-request', `unknown tag action "${String(payload?.action)}"`)
+  }
+  const name = revName(payload?.name, 'tag name')
+  const rev = payload?.rev === undefined || payload?.rev === null || payload.rev === ''
+    ? 'HEAD'
+    : revName(payload.rev, 'revision')
+  const verified = await runGit(root, ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], undefined, settings)
+  if (verified.code !== 0) {
+    throw new ApiError('unknown-revision', `${rev} does not resolve to a commit`, 404)
+  }
+  const hash = verified.stdout.trim()
+  const message = typeof payload?.message === 'string' ? payload.message.trim().slice(0, 2_000) : ''
+  // An empty message is the lightweight tag; with one git writes an annotated
+  // tag object, the way IDEA's New Tag dialog does when a message is filled in.
+  const args = message === ''
+    ? ['tag', name, hash]
+    : ['tag', '-a', name, '-m', message, hash]
+  const result = await mustGit(root, args, undefined, settings, 'tag-failed')
+  return { name, hash, annotated: message !== '', output: textOf(result) }
 }
 
 /**
@@ -2578,13 +2746,14 @@ function parseNameStatusZ(raw) {
  * @param {object} settings - normalized row configuration.
  * @param {{ maxCount?: number, skip?: number }} [options] - page size and offset; 50 / 0 by default.
  * @param {{ maxCount?: number, skip?: number, author?: string, since?: string, path?: string }} [options] - page and filters.
- * @returns {Promise<Array<{ hash: string, author: string, date: string, parents: string[], subject: string }>>} up to maxCount rows.
+ * @returns {Promise<Array<{ hash: string, fullHash: string, author: string, date: string, parents: string[], subject: string }>>} up to maxCount rows.
  */
 async function logRange(root, range, settings, options = {}) {
   const maxCount = Number.isInteger(options.maxCount) && options.maxCount > 0 ? options.maxCount : 50
   const skip = Number.isInteger(options.skip) && options.skip > 0 ? options.skip : 0
-  // %p carries the abbreviated parents so the panel can draw the branch graph.
-  const args = ['log', `--max-count=${maxCount}`, '--date=short', '--pretty=%h\t%an\t%ad\t%p\t%s']
+  // %p carries the abbreviated parents so the panel can draw the branch graph;
+  // %H rides along so "Copy revision number" can hand over the full hash.
+  const args = ['log', `--max-count=${maxCount}`, '--date=short', '--pretty=%h\t%H\t%an\t%ad\t%p\t%s']
   if (skip > 0) args.push(`--skip=${skip}`)
   if (typeof options.author === 'string' && options.author !== '') args.push(`--author=${options.author}`)
   if (typeof options.since === 'string' && options.since !== '') args.push(`--since=${options.since}`)
@@ -2599,10 +2768,11 @@ async function logRange(root, range, settings, options = {}) {
     const parts = line.split('\t')
     return {
       hash: parts[0] ?? '',
-      author: parts[1] ?? '',
-      date: parts[2] ?? '',
-      parents: (parts[3] ?? '').split(' ').filter(part => part !== ''),
-      subject: parts.slice(4).join('\t'),
+      fullHash: parts[1] ?? '',
+      author: parts[2] ?? '',
+      date: parts[3] ?? '',
+      parents: (parts[4] ?? '').split(' ').filter(part => part !== ''),
+      subject: parts.slice(5).join('\t'),
     }
   })
 }
