@@ -326,7 +326,10 @@ never runs `git add -A` outside the selected paths.
 ## Publish and install
 
 The package is `dsh-commit-plugin`: `npm login`, then `npm publish` (`publishConfig.access` is
-already `public`). Only the `files` entries ship.
+already `public`). Only the `files` entries ship. It publishes to **npmjs**: both
+`publishConfig.registry` and `./release.sh` pin `https://registry.npmjs.org/`, whatever the local
+`~/.npmrc` says — a read-only mirror such as npmmirror would swallow the release and lags behind.
+When publishing by hand, log in with `npm login --registry=https://registry.npmjs.org/` first.
 
 Anyone else installs it by listing `dsh-commit-plugin` in their profile's
 `~/.dsh/profiles/<profile>/package.json`, both as a dependency and in `dsh.profile.bundles`, then

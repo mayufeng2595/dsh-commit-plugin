@@ -240,7 +240,10 @@ Agent 工具提交的是会话当前的工作目录：不传 `paths` 就是所�
 ## 发布与安装
 
 包名 `dsh-commit-plugin`，`npm login` 之后 `npm publish` 即可（`publishConfig.access` 已经是
-`public`），发出去的只有 `files` 列出的那些文件。
+`public`），发出去的只有 `files` 列出的那些文件。发布目标是 **npmjs**：`publishConfig.registry`
+与 `./release.sh` 都写死了 `https://registry.npmjs.org/`，不受本机 `~/.npmrc` 影响——那里若配的是
+npmmirror 之类的只读镜像，发上去不会出现在 npmjs，而且镜像有同步延迟。手动发时用
+`npm login --registry=https://registry.npmjs.org/` 再发。
 
 别人装它，是在自己 profile 的 `~/.dsh/profiles/<profile>/package.json` 里把 `dsh-commit-plugin`
 写进依赖和 `dsh.profile.bundles`，然后在该 profile 下装一次依赖。本地开发想直接指向一份
@@ -251,7 +254,8 @@ GitHub 仓库的包，保留 package.json 里的 `repository` 字段就会被自
 `realguan/dsh-plugin-market` 需要去它的仓库提 PR 加条目。
 
 改完功能要在 `CHANGELOG.md` 的 `## [未发布]` 里补一条，发版时把那段改成
-`## [x.y.z] - YYYY-MM-DD`，`package.json` 的 `version` 与它对齐。
+`## [x.y.z] - YYYY-MM-DD`，`package.json` 的 `version` 与它对齐，然后跑 `./release.sh`
+（检查 → 测试 → 发布 → 打 tag → 推送）。
 
 ## 文件
 

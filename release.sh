@@ -6,11 +6,15 @@
 #   ./release.sh --otp 123456   # 账号开了 2FA 时带一次性验证码发布 (验证码 6 位)
 #   ./release.sh --skip-tests   # 跳过 npm test (不推荐)
 #   ./release.sh --dry-run      # 只跑检查并预览打包内容, 不发布、不打 tag、不推送
+#   NPM_REGISTRY=https://registry.npmjs.org/ ./release.sh   # 换发布目标 registry (默认 npmjs)
 #
 # 发布前提 (仓库约定):
 #   1. CHANGELOG.md 的 [未发布] 段已改名为 ## [x.y.z] - YYYY-MM-DD;
 #   2. package.json 的 version 与之一致, ROADMAP.md 对应里程碑已标注已发布;
 #   3. 发版改动已提交, 已跟踪文件无未提交改动。
+#
+# 发布目标 registry 默认是 npmjs, 与本机 ~/.npmrc 无关: 国内常用 npmmirror 只做只读同步,
+# 发上去不会出现在 npmjs, 且镜像有延迟会让重发检查失效。
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -40,6 +44,9 @@ command -v node >/dev/null || die "找不到 node"
 VERSION="$(node -p 'require("./package.json").version')"
 [[ -n "$VERSION" ]] || die "读不到 package.json 的 version"
 
+# 发布目标 registry: 不跟随 ~/.npmrc, 避免把包发到只读镜像上。
+REGISTRY="${NPM_REGISTRY:-https://registry.npmjs.org/}"
+
 # ~/.npm/_cacache 里可能有 root 属主的残留文件导致 EPERM, 用临时缓存目录绕开。
 NPM_CACHE="$(mktemp -d "${TMPDIR:-/tmp}/dsh-npm-cache.XXXXXX")"
 trap 'rm -rf "$NPM_CACHE"' EXIT
@@ -62,11 +69,12 @@ if ! grep -Eq "^## ${VERSION} .*已发布" ROADMAP.md; then
 fi
 
 # ---------- 检查 3: 登录身份与版本未被占用 ----------
-WHOAMI="$(npm whoami 2>/dev/null)" || die "npm 未登录或无法访问 registry, 先执行: npm login"
-if npm view "dsh-commit-plugin@${VERSION}" version >/dev/null 2>&1; then
-  die "registry 上已存在 ${VERSION}, 版本号不能重复发布 (先 bump 版本)"
+WHOAMI="$(npm whoami --registry "$REGISTRY" 2>/dev/null)" \
+  || die "npm 未登录或无法访问 ${REGISTRY}, 先执行: npm login --registry $REGISTRY"
+if npm view "dsh-commit-plugin@${VERSION}" version --registry "$REGISTRY" >/dev/null 2>&1; then
+  die "${REGISTRY} 上已存在 ${VERSION}, 版本号不能重复发布 (先 bump 版本)"
 fi
-info "检查通过: ${VERSION} 未发布过 · npm 身份 ${WHOAMI}"
+info "检查通过: ${VERSION} 未发布过 · npm 身份 ${WHOAMI} · ${REGISTRY}"
 
 # ---------- 检查 4: 测试 ----------
 if [[ "$SKIP_TESTS" -eq 1 ]]; then
@@ -90,9 +98,9 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
 fi
 
 if [[ -n "$OTP_ARG" ]]; then
-  npm publish --otp "$OTP_ARG"
+  npm publish --registry "$REGISTRY" --otp "$OTP_ARG"
 else
-  npm publish
+  npm publish --registry "$REGISTRY"
 fi
 
 # ---------- 打 tag 并推送 (沿用 <版本>-release 惯例) ----------
