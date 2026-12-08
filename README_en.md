@@ -76,16 +76,21 @@ The panel in practice — the file list and the two-pane diff:
     files too). The right-click menu is the wider IDEA shape: **copy revision number** (the full hash),
     **new branch…**, **new tag…** (an empty message makes a lightweight tag, a filled one an annotated
     tag), **cherry-pick onto this branch**, **revert this commit**, **push all up to here**, and
-    **reset current branch…**. **Push all up to here** opens the same push dialog with a **target remote** and
-    **target branch** picker: it moves that remote branch only as far as the clicked commit and leaves
+    **reset current branch…**. **Push all up to here** opens the same push dialog with a **target remote** and a
+    **remote branch** field: it moves that remote branch only as far as the clicked commit and leaves
     later commits local. The menu opens at
     the pointer and closes on an outside click or Esc. On a detached HEAD only copy, new branch and
     new tag remain; the detail header keeps hiding the branch-moving operations.
 15. **Push** no longer pushes straight away: the toolbar button and the branch popup both open a push
-    dialog listing the commits about to leave, a target-remote dropdown (only when there is more than
-    one remote), and a **force push (--force-with-lease)** switch. The dialog warns when the remote
-    branch has moved ahead, and ticking force turns the action button danger-red. A first push (no
-    upstream yet) creates the upstream on the chosen remote.
+    dialog listing the commits about to leave, an editable **remote branch name** (the upstream name by
+    default, the local name when there is no upstream), a target-remote dropdown (only when there is
+    more than one remote), and a **force push (--force-with-lease)** switch. A name you type has to be
+    confirmed by the Host — press Enter or leave the field — before the action button may run; until
+    then it stays disabled. When the remote already holds that name with a different history, or has
+    moved ahead, the dialog warns and keeps the button off until you tick force (which turns it
+    danger-red), and a name the remote does not hold yet is announced as a new branch. A first push (no upstream yet) creates the upstream on the branch name it pushed;
+    when the branch already tracks another name, pushing under a new name is a one-off that leaves the
+    tracking link alone.
 16. The branch submenu's **merge** now asks first, with a **squash merge** option: a squash commits
     nothing during the merge — the whole branch lands staged, and the panel commits it once with the
     message you write.
@@ -262,10 +267,12 @@ never runs `git add -A` outside the selected paths.
   `push` with `preview: true` only answers
   what the push dialog shows (branch, remotes, default target, pending commits, whether a plain push
   would be rejected) and touches nothing; the real push takes `force` (--force-with-lease) and
-  `remote` (the first push to it also sets the upstream). `push` also takes `to` (any commit) and `branch` (the
-  destination remote branch): it moves that branch only up to the chosen commit and leaves later
-  commits local; without `branch` the upstream name is used, and pushing to another branch leaves the
-  current tracking link alone. A first push to the branch's own name links the upstream. `merge` with `squash: true` runs
+  `remote` (the first push to it also sets the upstream). `push` also takes `to` (any commit) and
+  `branch` (the destination remote branch name): `to` moves that branch only up to the chosen commit
+  and leaves later commits local, while `branch` lets a plain push land under another name; without it
+  the upstream name is used (the local name when there is no upstream). A first push links the branch
+  name it created; with an existing upstream, pushing to another name affects that push only and
+  leaves the tracking link alone. `merge` with `squash: true` runs
   `git merge --squash`, and its `action: 'abort'` returns the squashed changes to the working tree.
 - The `config` route answers the `placement` the Host currently resolves, so a client that cannot
   reach the configuration form still mounts in the right seat.

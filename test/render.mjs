@@ -1048,10 +1048,47 @@ assert.ok(elements(pushDialog, 'div').some(node => node.props.className === 'dsh
   'a refused plain push warns inside the dialog')
 const pushRemoteSelect = elements(pushDialog, 'select')[0]
 assert.deepEqual(elements(pushRemoteSelect, 'option').map(node => node.props.value), ['origin', 'fork'])
+// A plain push names its destination branch too, and the name is editable.
+const pushBranchInput = elements(pushDialog, 'input').find(node => node.props['aria-label'] === 'pushDialog.targetBranch')
+assert.ok(pushBranchInput, 'the plain push offers the remote branch name')
+assert.equal(pushBranchInput.props.value, 'main', 'and starts on the name the Host answered')
+pushBranchInput.props.onChange({ target: { value: 'release' } })
+assert.deepEqual(pushCalls.at(-1), ['targetBranch', 'release'], 'typing a branch name writes back')
+// Editing the name blocks the action until the Host confirms that destination.
+const renamedPush = ui.renderBranchDialog({
+  t, busy: false,
+  dialog: { ...pushDialogProps, targetBranch: 'release' },
+  onField: () => {}, onRow: () => {}, onPushTarget: () => {}, onSubmit: () => {}, onCancel: () => {},
+})
+assert.equal(elements(renamedPush, 'button').find(node => node.props.className === 'dshgc-primary').props.disabled, true,
+  'an unconfirmed branch name keeps the push off')
+assert.ok(JSON.stringify(renamedPush).includes('pushDialog.branchPending'), 'and says how to confirm it')
+const confirmedPush = ui.renderBranchDialog({
+  t, busy: false,
+  dialog: {
+    ...pushDialogProps, targetBranch: 'release',
+    data: { ...pushDialogProps.data, remoteBranch: 'release', rejected: false },
+  },
+  onField: () => {}, onRow: () => {}, onPushTarget: () => {}, onSubmit: () => {}, onCancel: () => {},
+})
+assert.equal(elements(confirmedPush, 'button').find(node => node.props.className === 'dshgc-primary').props.disabled, false,
+  'the confirmed destination lets the push run')
+assert.ok(JSON.stringify(confirmedPush).includes('main → origin : release'), 'the summary follows the chosen name')
+// A destination the remote would refuse waits for the force switch.
+const refusedPush = ui.renderBranchDialog({
+  t, busy: false,
+  dialog: {
+    ...pushDialogProps, targetBranch: 'release',
+    data: { ...pushDialogProps.data, remoteBranch: 'release', rejected: true },
+  },
+  onField: () => {}, onRow: () => {}, onPushTarget: () => {}, onSubmit: () => {}, onCancel: () => {},
+})
+assert.equal(elements(refusedPush, 'button').find(node => node.props.className === 'dshgc-primary').props.disabled, true,
+  'a refused destination is not pushed without force')
 pushRemoteSelect.props.onChange({ target: { value: 'fork' } })
 assert.deepEqual(pushCalls.at(-1), ['remote', 'fork'], 'the remote picker writes back')
-const pushForce = elements(pushDialog, 'input')[0]
-assert.equal(pushForce.props.type, 'checkbox')
+const pushForce = elements(pushDialog, 'input').find(node => node.props.type === 'checkbox')
+assert.ok(pushForce, 'the force switch is the dialog checkbox')
 pushForce.props.onChange({ target: { checked: true } })
 assert.deepEqual(pushCalls.at(-1), ['force', true], 'the force switch writes back')
 // The rendered tree is a snapshot; the danger styling follows the dialog's own
@@ -1074,6 +1111,21 @@ const soloPush = ui.renderBranchDialog({
 })
 assert.deepEqual(elements(soloPush, 'select'), [], 'one remote needs no picker')
 assert.ok(elements(soloPush, 'div').some(node => node.props.className === 'dshgc-branch-note'), 'an empty queue is stated')
+// A destination the remote does not hold yet is announced as a creation, not
+// as an up-to-date branch.
+const createPush = ui.renderBranchDialog({
+  t, busy: false,
+  dialog: {
+    ...pushDialogProps, targetBranch: 'new-name',
+    data: {
+      ...pushDialogProps.data, remoteBranch: 'new-name', rejected: false, createsBranch: true, commits: [],
+    },
+  },
+  onField: () => {}, onRow: () => {}, onPushTarget: () => {}, onSubmit: () => {}, onCancel: () => {},
+})
+const createText = JSON.stringify(createPush)
+assert.ok(createText.includes('pushDialog.createsBranch'), 'a brand-new remote branch is announced')
+assert.ok(!createText.includes('pushDialog.none'), 'and is not also called up to date')
 
 // "Push all up to here" names the target remote branch and lets the user edit it.
 const upToCalls = []

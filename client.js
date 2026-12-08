@@ -746,7 +746,9 @@ window.__ModuleLoader__.load({
       'pushDialog.titleUpToPending': '将提交 {hash} 推送到远程',
       'pushDialog.loading': '正在准备推送…',
       'pushDialog.upTo': '{hash} → {remote} : {branch}',
-      'pushDialog.targetBranch': '目标分支',
+      'pushDialog.targetBranch': '远程分支',
+      'pushDialog.branchPending': '按回车或移开焦点确认这个分支名后，才能推送。',
+      'pushDialog.createsBranch': '远端还没有 {branch}，推送会新建这个分支。',
       'pushDialog.unsupported': '当前 Host 不支持只推送到指定提交。请完全退出并重新打开 DSH，再试一次。',
       'pushDialog.commits': '将要推送的提交（{count}）',
       'pushDialog.none': '没有需要推送的提交，远端已是最新。',
@@ -1075,7 +1077,9 @@ window.__ModuleLoader__.load({
       'pushDialog.titleUpToPending': 'Push commit {hash} to a remote',
       'pushDialog.loading': 'Preparing the push…',
       'pushDialog.upTo': '{hash} → {remote} : {branch}',
-      'pushDialog.targetBranch': 'Target branch',
+      'pushDialog.targetBranch': 'Remote branch',
+      'pushDialog.branchPending': 'Press Enter or leave the field to confirm this branch name before pushing.',
+      'pushDialog.createsBranch': 'The remote has no {branch} yet; pushing creates that branch.',
       'pushDialog.unsupported': 'This Host cannot push up to a commit. Quit and reopen DSH, then retry.',
       'pushDialog.commits': 'Commits to push ({count})',
       'pushDialog.none': 'Nothing to push; the remote is up to date.',
@@ -3349,8 +3353,7 @@ window.__ModuleLoader__.load({
        */
       const refreshPushPreview = useCallback(async (patch = {}) => {
         const current = dialogRef.current
-        if (current === null || current.kind !== 'push'
-          || typeof current.to !== 'string' || current.to === '') return
+        if (current === null || current.kind !== 'push') return
         const remote = typeof patch.remote === 'string' ? patch.remote : (current.remote ?? '')
         const branch = typeof patch.targetBranch === 'string'
           ? patch.targetBranch
@@ -3361,11 +3364,12 @@ window.__ModuleLoader__.load({
           ? previous
           : { ...previous, ...patch, loading: true, error: '' }))
         try {
+          const scoped = typeof current.to === 'string' && current.to !== ''
           const data = await api('push', {
             cwd,
             sessionId,
             preview: true,
-            to: current.to,
+            ...(scoped ? { to: current.to } : {}),
             ...(remote === '' ? {} : { remote }),
             ...(branch === '' ? {} : { branch }),
           })
@@ -3379,10 +3383,12 @@ window.__ModuleLoader__.load({
               data,
               remote: data.remote ?? remote,
               targetBranch: data.remoteBranch ?? branch,
-              title: t('pushDialog.titleUpTo', {
-                remote: data.remote ?? remote,
-                hash: String(data.to ?? current.to).slice(0, 7),
-              }),
+              title: scoped
+                ? t('pushDialog.titleUpTo', {
+                  remote: data.remote ?? remote,
+                  hash: String(data.to ?? current.to).slice(0, 7),
+                })
+                : t('pushDialog.title', { remote: data.remote ?? remote }),
             }))
         } catch (error) {
           if (pushPreviewTokenRef.current !== token) return
@@ -3401,14 +3407,17 @@ window.__ModuleLoader__.load({
         // A scoped push without a scoped preview would push the whole branch.
         if (typeof draft.to === 'string' && draft.to !== ''
           && (draft.data === null || draft.data === undefined)) return
-        if (typeof draft.to === 'string' && draft.to !== ''
-          && String(draft.error ?? '') !== '') return
+        if (String(draft.error ?? '') !== '') return
+        // A name typed but not answered by the Host would push somewhere the
+        // dialog never checked.
+        if (String(draft.targetBranch ?? '').trim()
+          !== String(draft.data?.remoteBranch ?? draft.data?.branch ?? '').trim()) return
+        // A destination the Host reports as refused needs the force switch.
+        if (draft.data?.rejected === true && draft.force !== true) return
         const payload = { force: draft.force === true, remote: draft.remote ?? '' }
-        if (typeof draft.to === 'string' && draft.to !== '') {
-          payload.to = draft.to
-          const targetBranch = String(draft.targetBranch ?? draft.data?.remoteBranch ?? '').trim()
-          if (targetBranch !== '') payload.branch = targetBranch
-        }
+        const targetBranch = String(draft.targetBranch ?? draft.data?.remoteBranch ?? '').trim()
+        if (targetBranch !== '') payload.branch = targetBranch
+        if (typeof draft.to === 'string' && draft.to !== '') payload.to = draft.to
         const done = await runOp('push', payload, t('sync.push'), false)
         if (done !== null) setDialog(null)
       }, [runOp, t])
@@ -6706,8 +6715,12 @@ window.__ModuleLoader__.load({
         const commits = Array.isArray(data?.commits) ? data.commits : []
         const remotes = Array.isArray(data?.remotes) ? data.remotes : []
         const remoteBranches = Array.isArray(data?.remoteBranches) ? data.remoteBranches : []
-        const scoped = typeof dialog.to === 'string' && dialog.to !== ''
         const targetBranch = dialog.targetBranch ?? data?.remoteBranch ?? data?.branch ?? ''
+        // A typed name is only a proposal: the Host has to answer for that
+        // destination before the push may run.
+        const confirmedBranch = String(data?.remoteBranch ?? data?.branch ?? '')
+        const unconfirmed = data !== null && data !== undefined
+          && String(targetBranch ?? '').trim() !== confirmedBranch.trim()
         return h('div', { className: 'dshgc-modal-mask', role: 'dialog', 'aria-modal': true, 'aria-label': title, onClick: onCancel },
           h('div', { className: 'dshgc-modal dshgc-modal-wide', onClick: event => event.stopPropagation() },
             h('div', { className: 'dshgc-modal-title' }, title),
@@ -6717,7 +6730,7 @@ window.__ModuleLoader__.load({
               : null,
             data === null || data === undefined ? null : h('div', { className: 'dshgc-compare-summary' },
               h('span', null, data.to === undefined || data.to === null || data.to === ''
-                ? `${data.branch} → ${data.remote}/${data.branch}`
+                ? `${data.branch} → ${data.remote} : ${targetBranch}`
                 : t('pushDialog.upTo', {
                   remote: data.remote,
                   branch: targetBranch,
@@ -6733,13 +6746,13 @@ window.__ModuleLoader__.load({
                 disabled: busy || dialog.loading === true,
                 onChange: event => {
                   onField('remote', event.target.value)
-                  if (scoped && typeof onPushTarget === 'function') onPushTarget({ remote: event.target.value })
+                  if (typeof onPushTarget === 'function') onPushTarget({ remote: event.target.value })
                 },
               },
                 ...remotes.map(remote => h('option', { key: remote, value: remote }, remote)),
               ),
             ),
-            data === null || data === undefined || !scoped ? null : h('div', { className: 'dshgc-modal-field' },
+            data === null || data === undefined ? null : h('div', { className: 'dshgc-modal-field' },
               h('label', { className: 'dshgc-modal-label' }, t('pushDialog.targetBranch')),
               h('input', {
                 className: 'dshgc-dialog-input',
@@ -6760,7 +6773,11 @@ window.__ModuleLoader__.load({
               }),
               h('datalist', { id: 'dshgc-push-branches' },
                 ...remoteBranches.map(name => h('option', { key: name, value: name }))),
+              unconfirmed ? h('div', { className: 'dshgc-branch-note' }, t('pushDialog.branchPending')) : null,
             ),
+            data !== null && data !== undefined && unconfirmed !== true && data.createsBranch === true
+              ? h('div', { className: 'dshgc-branch-note' }, t('pushDialog.createsBranch', { branch: targetBranch }))
+              : null,
             data !== null && data !== undefined && data.rejected === true
               ? h('div', { className: 'dshgc-banner dshgc-banner-warn' },
                 t(data.firstPush === true ? 'pushDialog.firstRejected' : 'pushDialog.rejected', {
@@ -6769,7 +6786,9 @@ window.__ModuleLoader__.load({
               : null,
             data === null || data === undefined ? null : h('div', { className: 'dshgc-compare-commits' },
               h('div', { className: 'dshgc-branch-title' }, t('pushDialog.commits', { count: commits.length })),
-              commits.length === 0 ? h('div', { className: 'dshgc-branch-note' }, t('pushDialog.none')) : null,
+              commits.length === 0 && data.createsBranch !== true
+                ? h('div', { className: 'dshgc-branch-note' }, t('pushDialog.none'))
+                : null,
               ...commits.slice(0, 100).map(commit => h('div', { key: commit.hash, className: 'dshgc-compare-commit' },
                 h('span', { className: 'dshgc-compare-hash' }, commit.hash),
                 h('span', null, commit.subject),
@@ -6788,9 +6807,10 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button',
                 className: dialog.force === true ? 'dshgc-danger' : 'dshgc-primary',
-                disabled: busy || dialog.loading === true
-                  || (typeof dialog.to === 'string' && dialog.to !== ''
-                    && (data === null || data === undefined || String(dialog.error ?? '') !== '')),
+                disabled: busy || dialog.loading === true || unconfirmed
+                  || String(dialog.error ?? '') !== ''
+                  || ((data === null || data === undefined) && typeof dialog.to === 'string' && dialog.to !== '')
+                  || (data !== null && data !== undefined && data.rejected === true && dialog.force !== true),
                 onClick: onSubmit,
               }, busy ? t('sync.push') : t('pushDialog.go')),
             ),

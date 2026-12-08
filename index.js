@@ -2075,7 +2075,7 @@ async function hunksPatchOf(root, path, ids, settings) {
  *   `force` asks for `--force-with-lease`, `setUpstream: false` refuses a branch
  *   that has no upstream yet instead of creating one, `remote` names the
  *   remote to create it on, `to` stops at that commit, and `branch` picks the
- *   destination remote branch for that scoped push.
+ *   destination branch name on the remote (its own name when omitted).
  * @returns {Promise<object>} push outcome, with git's own output when it ran.
  */
 async function pushOf(root, settings, options = {}) {
@@ -2083,7 +2083,15 @@ async function pushOf(root, settings, options = {}) {
     return await pushUpToOf(root, settings, options, options.to.trim())
   }
   const branch = await currentBranch(root, settings)
-  if (await upstreamOf(root, branch, settings) === '') {
+  if (branch === '') {
+    return { ok: false, code: 'detached', error: 'HEAD is detached, so there is no branch to push' }
+  }
+  // The dialog lets the caller land the branch under another name on the
+  // remote; an answer for the branch itself is the plain push.
+  const asked = typeof options.branch === 'string' ? options.branch.trim() : ''
+  const dest = asked === '' || asked === branch ? branch : revName(asked, 'branch')
+  const upstream = await upstreamOf(root, branch, settings)
+  if (upstream === '') {
     if (options.setUpstream === false) {
       return {
         ok: false,
@@ -2091,33 +2099,52 @@ async function pushOf(root, settings, options = {}) {
         error: 'the current branch has no upstream; run git push -u <remote> <branch> once, then retry',
       }
     }
-    if (branch === '') {
-      return { ok: false, code: 'detached', error: 'HEAD is detached, so there is no branch to push' }
-    }
     const remote = await pushRemoteOf(root, settings, options.remote)
     if (remote === null) {
       return { ok: false, code: 'no-remote', error: 'this repository has no remote to push to' }
     }
-    const created = await runGit(root, ['push', '--set-upstream', remote, `${branch}:refs/heads/${branch}`], { timeoutMs: 180_000 }, settings)
+    const created = await runGit(root, ['push', '--set-upstream', remote, `${branch}:refs/heads/${dest}`], { timeoutMs: 180_000 }, settings)
     if (created.code === 0) return { ok: true, setUpstream: true, output: textOf(created) }
     // A brand-new ref is refused as non-fast-forward when the remote already
     // holds one; retrying with --force-with-lease lets the caller's force
     // switch apply on this first push too.
     if (options.force === true) {
-      const forced = await runGit(root, ['push', '--set-upstream', '--force-with-lease', remote, `${branch}:refs/heads/${branch}`], { timeoutMs: 180_000 }, settings)
+      const forced = await runGit(root, ['push', '--set-upstream', '--force-with-lease', remote, `${branch}:refs/heads/${dest}`], { timeoutMs: 180_000 }, settings)
       if (forced.code === 0) return { ok: true, setUpstream: true, output: textOf(forced) }
       return { ok: false, code: 'push-failed', error: textOf(forced) || 'git push failed' }
     }
     return { ok: false, code: 'push-failed', error: textOf(created) || 'git push failed' }
   }
+  const requested = typeof options.remote === 'string' ? options.remote.trim() : ''
+  const slash = upstream.indexOf('/')
+  const upstreamRemote = slash > 0 ? upstream.slice(0, slash) : ''
+  const upstreamBranch = slash > 0 ? upstream.slice(slash + 1) : ''
+  // Tracking the branch under its own name: let git read the configuration.
+  // Anything else needs an explicit refspec, which also needs the remote
+  // spelled out (`simple` refuses a differently named upstream on its own).
+  if (dest === branch && requested === '' && upstreamBranch === branch) {
+    const args = ['push']
+    if (options.force === true) args.push('--force-with-lease')
+    const result = await runGit(root, args, { timeoutMs: 180_000 }, settings)
+    if (result.code !== 0) {
+      return { ok: false, code: 'push-failed', error: textOf(result) || 'git push failed' }
+    }
+    return { ok: true, output: textOf(result) }
+  }
+  const remote = requested !== '' ? requested : (upstreamRemote !== '' ? upstreamRemote : await pushRemoteOf(root, settings, ''))
+  if (remote === null) {
+    return { ok: false, code: 'no-remote', error: 'this repository has no remote to push to' }
+  }
   const args = ['push']
   if (options.force === true) args.push('--force-with-lease')
-  if (typeof options.remote === 'string' && options.remote.trim() !== '') args.push(revName(options.remote, 'remote'))
+  args.push(revName(remote, 'remote'), `${branch}:refs/heads/${dest}`)
   const result = await runGit(root, args, { timeoutMs: 180_000 }, settings)
   if (result.code !== 0) {
     return { ok: false, code: 'push-failed', error: textOf(result) || 'git push failed' }
   }
-  return { ok: true, output: textOf(result) }
+  // A one-off destination does not become the branch's upstream; only a first
+  // push of the branch itself links one (handled above).
+  return { ok: true, setUpstream: false, output: textOf(result) }
 }
 
 /**
@@ -3022,26 +3049,54 @@ async function pushPreviewOf(root, settings, remote, to, targetBranch) {
     }
   }
   const target = chosen !== '' ? chosen : await pushRemoteOf(root, settings, '')
-  // Without an upstream the ref may already exist on the remote under the same
-  // name; `--dry-run` reports whether git would accept it as is.
+  // The dialog may name the remote branch itself; without one the branch keeps
+  // its upstream name, or its own name when it has no upstream yet.
+  const askedBranch = typeof targetBranch === 'string' ? targetBranch.trim() : ''
+  const remoteBranch = askedBranch !== ''
+    ? revName(askedBranch, 'branch')
+    : (upstreamBranch !== '' ? upstreamBranch : branch)
+  let remoteBranches = []
+  if (target !== null) {
+    const listed = await runGit(
+      root, ['for-each-ref', '--format=%(refname:strip=3)', `refs/remotes/${revName(target, 'remote')}`], undefined, settings,
+    )
+    if (listed.code === 0) {
+      remoteBranches = listed.stdout.split('\n').map(line => line.trim())
+        .filter(name => name !== '' && name !== 'HEAD')
+    }
+  }
+  // A named destination is confirmed against the remote itself, so the dialog
+  // can refuse the push until git says it would be accepted. The branch's own
+  // upstream needs no round-trip: the tracking ref already answers for it.
   let rejected = false
-  if (upstream === '') {
-    if (target === null) return { branch, remotes, remote: '', upstream: '', commits: [], rejected: false, firstPush: true }
+  let createsBranch = false
+  if (target === null) {
+    return {
+      branch, remotes, remote: '', remoteBranches: [], upstream: '', commits: [], rejected: false, firstPush: true, remoteBranch, createsBranch: false,
+    }
+  }
+  if (upstream === '' || askedBranch !== '') {
     const probe = await runGit(
-      root, ['push', '--dry-run', target, `${branch}:refs/heads/${branch}`], { timeoutMs: 60_000 }, settings,
+      root, ['push', '--dry-run', target, `${branch}:refs/heads/${remoteBranch}`], { timeoutMs: 60_000 }, settings,
     )
     rejected = probe.code !== 0 && /non-fast-forward|fetch first|rejected/i.test(textOf(probe))
+    // git says whether the run would create the ref; a stale clone cannot.
+    createsBranch = probe.code === 0 && /\[new branch\]/i.test(textOf(probe))
   }
-  const range = upstream !== ''
-    ? `${upstream}..${branch}`
-    : target !== null && remotes.includes(target)
-      ? `${target}/${branch}..${branch}`
+  // The destination decides what counts as new: the chosen ref when this clone
+  // already knows it, else the branch's upstream, else the whole branch.
+  const known = target === null
+    ? null
+    : await runGit(root, ['rev-parse', '--verify', '--quiet', `${target}/${remoteBranch}`], undefined, settings)
+  const range = known !== null && known.code === 0
+    ? `${target}/${remoteBranch}..${branch}`
+    : upstream !== ''
+      ? `${upstream}..${branch}`
       : branch
-  const resolve = upstream === '' && target !== null
-    ? await runGit(root, ['rev-parse', '--verify', '--quiet', `${target}/${branch}`], undefined, settings)
-    : null
-  const commits = await logRange(root, resolve !== null && resolve.code !== 0 ? branch : range, settings, { maxCount: 100 })
-  return { branch, remotes, remote: target ?? '', upstream, commits, rejected, firstPush: upstream === '' }
+  const commits = await logRange(root, range, settings, { maxCount: 100 })
+  return {
+    branch, remotes, remote: target ?? '', remoteBranches, upstream, commits, rejected, firstPush: upstream === '', remoteBranch, createsBranch,
+  }
 }
 
 /**

@@ -1288,6 +1288,35 @@ console.log('SMOKE9 OK')
     execFileSync('git', ['--git-dir', remoteDir, 'rev-parse', 'partial'], { encoding: 'utf8' }).trim(),
     partialOne,
   )
+  // A plain push may name the destination branch; the local branch keeps its
+  // name, and a first push links whatever name it created.
+  runA(['checkout', '-q', '-b', 'renamed'])
+  await writeFile(join(dirA, 'renamed.txt'), 'renamed\n')
+  await apiA('commit', { cwd: dirA, message: 'renamed work', paths: ['renamed.txt'] })
+  const renamedPreview = await apiA('push', { cwd: dirA, preview: true, branch: 'topic/renamed' })
+  assert.equal(renamedPreview.remoteBranch, 'topic/renamed', 'the preview honours the named destination')
+  assert.equal(renamedPreview.firstPush, true, 'and still reports that the branch has no upstream')
+  assert.equal(renamedPreview.rejected, false, 'a name the remote does not hold yet is accepted')
+  assert.equal(renamedPreview.createsBranch, true, 'and the dialog can say it will create that branch')
+  const renamedPush = await apiA('push', { cwd: dirA, branch: 'topic/renamed' })
+  assert.equal(renamedPush.setUpstream, true, 'the first push links the branch it created')
+  assert.equal((await apiA('branches', { cwd: dirA })).upstream, 'fork/topic/renamed')
+  const renamedHeads = execFileSync('git', ['ls-remote', '--heads', remoteDir], { encoding: 'utf8' })
+  assert.ok(renamedHeads.includes('refs/heads/topic/renamed'), 'the chosen name landed on the remote')
+  assert.ok(!renamedHeads.includes('refs/heads/renamed'), 'the local name was not created as well')
+  const renamedAfter = await apiA('push', { cwd: dirA, preview: true, branch: 'topic/renamed' })
+  assert.equal(renamedAfter.createsBranch, false, 'once the ref exists the preview no longer claims a create')
+  // A later push under another name is a one-off: it lands there and leaves the
+  // tracking reference alone.
+  const oneOffPush = await apiA('push', { cwd: dirA, branch: 'topic/oneoff' })
+  assert.equal(oneOffPush.setUpstream, false, 'a one-off destination is not tracked')
+  assert.equal((await apiA('branches', { cwd: dirA })).upstream, 'fork/topic/renamed')
+  assert.ok(execFileSync('git', ['ls-remote', '--heads', remoteDir], { encoding: 'utf8' })
+    .includes('refs/heads/topic/oneoff'))
+  // The branch's own name back is a plain push, not a rename.
+  const echoedPush = await apiA('push', { cwd: dirA, preview: true, branch: 'renamed' })
+  assert.equal(echoedPush.remoteBranch, 'renamed')
+  assert.equal((await failsA('push', { cwd: dirA, preview: true, branch: '--bad' })).code, 'bad-ref')
   runA(['checkout', '-q', 'main'])
   // A remote row deletes the branch on the remote, and the tracking ref with it.
   runA(['branch', 'doomed', 'main'])
