@@ -3577,7 +3577,9 @@ async function showOf(cwd, payload, settings) {
   if (verified.code !== 0) throw new ApiError('unknown-revision', `${name} does not resolve to a commit`, 404)
   const full = verified.stdout.trim()
   const meta = (await mustGit(
-    root, ['log', '-1', '--date=short', '--pretty=%h%x00%an%x00%ad%x00%s%x00%b%x00%P', full],
+    // The detail header is the one place the panel shows a timestamp, so it
+    // carries the clock time too; the list rows stay date-only.
+    root, ['log', '-1', '--date=format:%Y-%m-%d %H:%M:%S', '--pretty=%h%x00%an%x00%ad%x00%s%x00%b%x00%P', full],
     undefined, settings, 'git-failed',
   )).stdout
   const [hash, author, date, subject, body, parentLine] = meta.split('\0')

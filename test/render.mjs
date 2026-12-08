@@ -62,6 +62,7 @@ function loadHelpers() {
     'diffText', 'changeBlocks', 'renderBridge',
     'renderHunkRail', 'hunksPayloadOf',
     'BranchIcon', 'PullIcon', 'PushIcon', 'RemoteIcon', 'HistoryIcon', 'TagIcon', 'PlusIcon', 'MinusIcon',
+    'CherryPickIcon', 'RevertIcon', 'ResetToIcon',
     'matchesQuery', 'sinceForPreset', 'filterBranches', 'syncActions', 'branchActions', 'findBranch', 'submenuPlacement',
     'renderBranchSubmenu',
     'renderBranchPopup', 'diffRemotes',
@@ -1540,14 +1541,24 @@ const actionCalls = []
 const actionableDetail = ui.renderCommitDetail({
   detail: historyDetail.data, t, onOpenFile: () => {}, onAction: id => actionCalls.push(id),
 })
-const actionButtons = elements(actionableDetail, 'button').filter(node => String(node.props.className) === 'dshgc-secondary')
-assert.deepEqual(actionButtons.map(node => node.children[0]), ['history.cherryPick', 'history.revert', 'history.reset'])
+// They are glyph buttons: the name lives in the hover tip, not on the face.
+const actionButtons = elements(actionableDetail, 'button').filter(node => String(node.props.className) === 'dshgc-icon-button dshgc-tip')
+assert.deepEqual(actionButtons.map(node => node.props.title), ['history.cherryPick', 'history.revert', 'history.reset'])
+assert.deepEqual(actionButtons.map(node => node.props['data-tip']), actionButtons.map(node => node.props.title),
+  'the tip text is what the tip layer reads')
 actionButtons[0].props.onClick()
 actionButtons[2].props.onClick()
 assert.deepEqual(actionCalls, ['cherryPick', 'reset'])
 // Without the callback (the external tab, or a detached HEAD) they are absent.
-assert.deepEqual(elements(detailTree, 'button').filter(node => String(node.props.className) === 'dshgc-secondary'), [],
+assert.deepEqual(elements(detailTree, 'button').filter(node => String(node.props.className) === 'dshgc-icon-button dshgc-tip'), [],
   'the shared detail block shows no actions unless the view wires them')
+
+// The tip layer must size to its own text. An absolutely placed box shrink-wraps
+// to whatever room `left` leaves it, which wrapped a four-character label two
+// characters a line as soon as its button sat near the panel edge.
+const tipRule = /\.dshgc-tip-layer\{([^}]*)\}/.exec(source)?.[1] ?? ''
+assert.match(tipRule, /width:max-content/, 'the tip takes its width from the text, not the leftover room')
+assert.match(tipRule, /max-width:min\(/, 'and still stops short of the panel edge')
 
 // A filtered log lists every file the touched commit changed, so the matched
 // run of the path is what explains why the row belongs in the list at all.

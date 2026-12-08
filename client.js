@@ -1655,6 +1655,74 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * One hover tooltip for the whole panel, drawn inside the panel's own box.
+     *
+     * A pure-CSS tip hung under its own button, so anything near a panel edge
+     * came out clipped by `overflow:hidden`, and a long hint never fit at all.
+     * This layer reads `data-tip` off whatever the pointer is over and places a
+     * single node under it, clamped to the panel and flipped above when there is
+     * no room below.
+     * @param {{ current: object | null }} rootRef - the panel root the tip lives in.
+     * @returns {{ tipHandlers: object, tipNode: React.ReactNode }} root props and the node.
+     */
+    function useTipLayer(rootRef) {
+      const [tip, setTip] = useState(null)
+      const tipRef = useRef(null)
+      const shownRef = useRef(null)
+      /**
+       * Aim the tip at one element, or hide it when the target says nothing.
+       * @param {object | null} node - the `[data-tip]` element under the pointer.
+       */
+      const aim = useCallback(node => {
+        if (node === shownRef.current) return
+        shownRef.current = node
+        const root = rootRef.current
+        if (node === null || root === null) { setTip(null); return }
+        const box = node.getBoundingClientRect()
+        const limit = root.getBoundingClientRect()
+        setTip({
+          text: node.dataset.tip,
+          x: box.left + box.width / 2 - limit.left,
+          above: box.top - limit.top,
+          below: box.bottom - limit.top + 6,
+        })
+      }, [rootRef])
+      const tipHandlers = useMemo(() => ({
+        onPointerOver: event => aim(event.target?.closest?.('[data-tip]') ?? null),
+        onPointerLeave: () => aim(null),
+        onPointerDown: () => aim(null),
+        onFocus: event => aim(event.target?.closest?.('[data-tip]') ?? null),
+        onBlur: () => aim(null),
+      }), [aim])
+      // Scrolling would leave the tip hanging over content it no longer names.
+      useEffect(() => {
+        const root = rootRef.current
+        if (root === null) return
+        const hide = () => aim(null)
+        root.addEventListener('scroll', hide, true)
+        return () => root.removeEventListener('scroll', hide, true)
+      }, [aim, rootRef])
+      // The node's own size is only known once painted, so the clamp runs here.
+      useLayoutEffect(() => {
+        const node = tipRef.current
+        const root = rootRef.current
+        if (node === null || root === null || tip === null) return
+        const room = root.clientWidth - 12
+        const left = Math.max(6, Math.min(tip.x - node.offsetWidth / 2, Math.max(6, room - node.offsetWidth)))
+        const fits = tip.below + node.offsetHeight <= root.clientHeight - 6
+        node.style.left = `${Math.round(left)}px`
+        node.style.top = `${Math.round(fits ? tip.below : Math.max(6, tip.above - node.offsetHeight - 6))}px`
+      }, [tip, rootRef])
+      const tipNode = tip === null ? null : h('div', {
+        ref: tipRef,
+        className: 'dshgc-tip-layer',
+        style: { left: `${Math.round(tip.x)}px`, top: `${Math.round(tip.below)}px` },
+        role: 'tooltip',
+      }, tip.text)
+      return { tipHandlers, tipNode }
+    }
+
+    /**
      * The global Changes panel.
      * @param {object} props - slot runtime props plus the injected translate seat.
      * @returns {React.ReactNode} panel.
@@ -2007,6 +2075,9 @@ window.__ModuleLoader__.load({
       const [listWidth, setListWidth] = useState(null)
       /** The panel root, measured so the layout can react to its own seat. */
       const rootRef = useRef(null)
+      // One tooltip for the whole panel: the buttons keep `data-tip`, this layer
+      // draws it where it cannot be clipped by the panel's own overflow.
+      const { tipHandlers, tipNode } = useTipLayer(rootRef)
       /** The branch pill and its popup together, for the outside-click close. */
       const branchWrapRef = useRef(null)
       /** The header settings wrap, for the outside-click close. */
@@ -4103,7 +4174,7 @@ window.__ModuleLoader__.load({
         ? branch
         : (view?.repo !== null && view?.repo !== undefined ? t('branch.detached') : '')
 
-      return h('div', { className: narrow ? 'dshgc-root dshgc-narrow' : 'dshgc-root', ref: rootRef, onKeyDown },
+      return h('div', { className: narrow ? 'dshgc-root dshgc-narrow' : 'dshgc-root', ref: rootRef, onKeyDown, ...tipHandlers },
         h('style', null, CSS),
         h('div', { className: 'dshgc-top' },
           h('span', { className: 'dshgc-top-label' }, t('header.project')),
@@ -4557,6 +4628,7 @@ window.__ModuleLoader__.load({
           onCancel: () => setRollbackTarget(null),
           onConfirm: () => { void runRollback() },
         }) : null,
+        tipNode,
       )
     }
 
@@ -5206,10 +5278,23 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dshgc-commitdetail-head' },
           h('span', { className: 'dshgc-history-hash' }, detail.hash),
           h('span', { className: 'dshgc-commitdetail-meta' }, `${detail.author} · ${detail.date}`),
+          // IDEA keeps these as toolbar glyphs; the name rides in the hover tip.
           onAction === undefined ? null : h('span', { className: 'dshgc-detail-actions' },
-            h('button', { type: 'button', className: 'dshgc-secondary', onClick: () => { onAction('cherryPick') } }, t('history.cherryPick')),
-            h('button', { type: 'button', className: 'dshgc-secondary', onClick: () => { onAction('revert') } }, t('history.revert')),
-            h('button', { type: 'button', className: 'dshgc-secondary', onClick: () => { onAction('reset') } }, t('history.reset')),
+            h('button', {
+              type: 'button', className: 'dshgc-icon-button dshgc-tip',
+              title: t('history.cherryPick'), 'aria-label': t('history.cherryPick'), 'data-tip': t('history.cherryPick'),
+              onClick: () => { onAction('cherryPick') },
+            }, CherryPickIcon()),
+            h('button', {
+              type: 'button', className: 'dshgc-icon-button dshgc-tip',
+              title: t('history.revert'), 'aria-label': t('history.revert'), 'data-tip': t('history.revert'),
+              onClick: () => { onAction('revert') },
+            }, RevertIcon()),
+            h('button', {
+              type: 'button', className: 'dshgc-icon-button dshgc-tip',
+              title: t('history.reset'), 'aria-label': t('history.reset'), 'data-tip': t('history.reset'),
+              onClick: () => { onAction('reset') },
+            }, ResetToIcon()),
           ),
         ),
         h('div', { className: 'dshgc-commitdetail-subject' }, detail.subject),
@@ -5283,6 +5368,9 @@ window.__ModuleLoader__.load({
       useEffect(() => subscribePrefs(next => setSeatPlacement(next.diffPlacement)), [])
       const draggingRef = useRef(false)
       const showDiffError = useCallback(text => setNotice({ kind: 'error', text }), [])
+      /** The tab's own root: it is the box the hover tooltip is clamped to. */
+      const tabRootRef = useRef(null)
+      const { tipHandlers: tabTipHandlers, tipNode: tabTipNode } = useTipLayer(tabRootRef)
       const {
         saveState, setSaveState, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef,
         editBodyRef, editGutterRef, lastSavedRef, flushSave, onEditInput, startSplitDrag, syncPaneScroll,
@@ -5399,7 +5487,10 @@ window.__ModuleLoader__.load({
           }),
         )
       }
-      return h('div', { className: `dshgc-root dshgc-difftab${panelIsFloating ? ' dshgc-difftab-floating' : ''}` },
+      return h('div', {
+        className: `dshgc-root dshgc-difftab${panelIsFloating ? ' dshgc-difftab-floating' : ''}`,
+        ref: tabRootRef, ...tabTipHandlers,
+      },
         h('style', null, CSS),
         h('div', { className: 'dshgc-colhead' },
           renderSeatSwitcher({
@@ -5416,6 +5507,7 @@ window.__ModuleLoader__.load({
             role: (NOTICE_KIND[notice.kind] ?? NOTICE_KIND.ok).role,
           }, notice.text)
           : null,
+        tabTipNode,
       )
     }
 
@@ -5965,6 +6057,39 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M8 2.4v6.6', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
         h('path', { d: 'M5.2 6.4 8 9.2l2.8-2.8', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
         h('path', { d: 'M3 13h10', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
+      ])
+    }
+
+    /** Cherry-pick glyph: two cherries on their stems, lifted onto this branch. */
+    function CherryPickIcon() {
+      return icon([
+        h('path', { d: 'M8.6 3C7.4 4.6 6.2 6.5 5.3 8.6', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
+        h('path', { d: 'M8.6 3c1.1 2 1.9 4.3 2.4 6.6', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
+        h('path', { d: 'M8.6 3c1.4-.7 2.8-.6 4 .2', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' }),
+        h('circle', { cx: 4.6, cy: 10.9, r: 2.4, stroke: 'currentColor', strokeWidth: 1.4 }),
+        h('circle', { cx: 11.3, cy: 11.8, r: 2, stroke: 'currentColor', strokeWidth: 1.4 }),
+      ])
+    }
+
+    /** Revert glyph: an arrow back to an earlier commit on the line. */
+    function RevertIcon() {
+      return icon([
+        h('path', { d: 'M12.6 4.2H5.4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
+        h('path', { d: 'M7.6 2 5 4.2l2.6 2.2', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        h('circle', { cx: 4.6, cy: 11.4, r: 2, stroke: 'currentColor', strokeWidth: 1.4 }),
+        h('circle', { cx: 11.4, cy: 11.4, r: 2, stroke: 'currentColor', strokeWidth: 1.4 }),
+        h('path', { d: 'M6.6 11.4h2.8', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
+      ])
+    }
+
+    /** Reset-to glyph: the branch line pulled back to the arrow's commit. */
+    function ResetToIcon() {
+      return icon([
+        h('path', { d: 'M13 8H6.8', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
+        h('path', { d: 'M9 5.6 6.4 8 9 10.4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        h('path', { d: 'M3.6 4.6v6.8', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
+        h('circle', { cx: 3.6, cy: 3.2, r: 1.4, stroke: 'currentColor', strokeWidth: 1.4 }),
+        h('circle', { cx: 3.6, cy: 12.8, r: 1.4, stroke: 'currentColor', strokeWidth: 1.4 }),
       ])
     }
 
@@ -7079,12 +7204,12 @@ window.__ModuleLoader__.load({
 .dshgc-pill{max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 8px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:11px}
 .dshgc-pill-dim{color:var(--dsw-alias-label-tertiary)}
 .dshgc-icon-button{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;position:relative}
-/* Hover hint. A native title tooltip is easy to miss (and slow), so each icon
-   carries its own label instead; it never captures the pointer. */
-.dshgc-tip::after{content:attr(data-tip);position:absolute;left:50%;top:calc(100% + 6px);transform:translateX(-50%);z-index:30;padding:4px 8px;border-radius:6px;background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);font-size:11px;line-height:1.4;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .12s ease;box-shadow:0 4px 12px rgba(0,0,0,.18)}
-/* Hover (or keyboard focus) only: a mouse click leaves the button focused, and
-   a lingering tip would cover the popover that just opened. */
-.dshgc-tip:hover::after,.dshgc-tip:focus-visible::after{opacity:1}
+/* One hover tip for the panel, placed and clamped by useTipLayer. Its width comes
+   from the text, not from the room its left offset leaves behind: an absolutely
+   placed box otherwise shrink-wraps to that leftover space and wraps every two
+   characters near a panel edge. It paints over every popover and never takes the
+   pointer. */
+.dshgc-tip-layer{position:absolute;z-index:41;width:max-content;max-width:min(280px,calc(100% - 12px));padding:4px 8px;border-radius:6px;background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);font-size:11px;line-height:1.4;pointer-events:none;box-shadow:0 4px 12px rgba(0,0,0,.18)}
 .dshgc-icon-button:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .dshgc-icon-button:disabled{opacity:.4;cursor:default}
 /* One line above the toolbar: project picker, then the selected project's
@@ -7115,7 +7240,12 @@ window.__ModuleLoader__.load({
 .dshgc-dirname{color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
 .dshgc-dircount{font-size:11px;color:var(--dsw-alias-label-tertiary)}
 .dshgc-modal-mask{position:absolute;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;background:var(--dsw-alias-bg-scrim)}
-.dshgc-root{position:relative}
+/* The conversation view adds its content-width drag handles after the views slot:
+   absolute, full height, z-index 0, sitting right on top of this panel, so every
+   click and wheel that landed on those two bands went to the handle instead.
+   One step above them keeps the panel clickable; the handles still answer on the
+   conversation tab, where this panel is not mounted. */
+.dshgc-root{position:relative;z-index:1}
 .dshgc-modal{width:min(360px,90%);max-height:80%;box-sizing:border-box;overflow-y:auto;overflow-x:hidden;padding:16px;border-radius:10px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);box-shadow:0 12px 32px rgba(0,0,0,.28);display:flex;flex-direction:column;gap:10px}
 .dshgc-modal-title{font-weight:600;font-size:14px}
 .dshgc-modal-body{font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary)}
@@ -7213,10 +7343,9 @@ window.__ModuleLoader__.load({
 .dshgc-history-back{flex:none;align-self:flex-start;margin:4px 8px 0;padding:2px 6px;border:0;background:transparent;color:var(--dsw-alias-brand-primary);font-size:12px;cursor:pointer}
 .dshgc-history-back:hover{text-decoration:underline}
 .dshgc-commitdetail{display:flex;flex-direction:column;gap:8px;padding:10px 12px;overflow:auto;min-height:0}
-.dshgc-commitdetail-head{display:flex;align-items:center;gap:8px}
+.dshgc-commitdetail-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dshgc-detail-actions{margin-left:auto;display:flex;gap:6px;flex:none}
-.dshgc-detail-actions .dshgc-secondary{font-size:11px;padding:2px 8px}
-.dshgc-commitdetail-meta{font-size:11px;color:var(--dsw-alias-label-tertiary)}
+.dshgc-commitdetail-meta{font-size:11px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}
 .dshgc-commitdetail-subject{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}
 .dshgc-commitdetail-body{margin:0;font-family:inherit;font-size:12px;color:var(--dsw-alias-label-secondary);white-space:pre-wrap}
 .dshgc-commitdetail-files{display:flex;flex-direction:column;gap:2px;padding-top:6px;border-top:1px solid var(--dsw-alias-border-l1)}

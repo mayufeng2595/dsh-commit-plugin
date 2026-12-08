@@ -807,6 +807,8 @@ console.log('SMOKE8 OK')
   const secondShow = await api9('show', { cwd: dir9, hash: secondHash })
   assert.deepEqual(secondShow.files.map(file => `${file.status}:${file.path}`).sort(), ['A:c.txt', 'D:b.txt', 'M:a.txt'])
   assert.equal(secondShow.parents.length, 1)
+  // The detail header shows the clock time, not just the day the list rows show.
+  assert.match(secondShow.date, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
 
   // A revision preview is the commit's own change, labelled and read-only.
   const revPreview = await api9('preview', { cwd: dir9, path: 'a.txt', rev: secondHash })
