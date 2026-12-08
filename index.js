@@ -33,7 +33,8 @@
  */
 
 import { spawn } from 'node:child_process'
-import { readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 
@@ -224,7 +225,9 @@ async function handleRequest(req, res, settings, touchedBySession, ctx) {
     } else if (method === 'diff') {
       data = await diffOf(payload.cwd, payload.path, payload.origPath, settings)
     } else if (method === 'commit') {
-      data = await commitOf(payload.cwd, payload.sessionId, payload.message, payload.paths, settings, touchedBySession, payload.push === true, payload.amend === true)
+      data = await commitOf(payload.cwd, payload.sessionId, payload.message, payload.paths, settings, touchedBySession, payload.push === true, payload.amend === true, payload.hunks)
+    } else if (method === 'generate') {
+      data = await generateOf(payload.cwd, payload.paths, payload.language, settings, ctx)
     } else if (method === 'discover') {
       data = await discoverOf(payload.cwd, settings, payload.refresh === true)
     } else if (method === 'init') {
@@ -438,7 +441,8 @@ function fail(code, message) {
  * Run git with an argv array; resolves for any exit code.
  * @param {string} cwd - working directory.
  * @param {string[]} args - git arguments.
- * @param {{ input?: string, timeoutMs?: number, cancellable?: boolean }} [options] - stdin, deadline, cancel handle.
+ * @param {{ input?: string, timeoutMs?: number, cancellable?: boolean, env?: Record<string, string> }} [options] -
+ *   stdin, deadline, cancel handle, extra environment (`GIT_INDEX_FILE` for a side index).
  * @param {object} settings - normalized row configuration.
  * @returns {Promise<{ code: number | string, stdout: string, stderr: string, truncated: boolean }>} outcome.
  */
@@ -454,6 +458,7 @@ function runGit(cwd, args, options, settings) {
           GIT_OPTIONAL_LOCKS: '0',
           GIT_TERMINAL_PROMPT: '0',
           GIT_EDITOR: 'true',
+          ...(options?.env ?? {}),
         },
       })
     } catch (error) {
@@ -1227,7 +1232,57 @@ async function previewOf(cwd, path, origPath, settings, rev) {
     additions: parsed.additions,
     deletions: parsed.deletions,
     truncated: truncated || parsed.rows.length > MAX_PREVIEW_ROWS,
+    // A shortened diff is not offered block by block, for the same reason.
+    blocks: truncated || parsed.rows.length > MAX_PREVIEW_ROWS
+      ? null
+      : await changeBlocksOf(root, relativePath, source, settings),
   }
+}
+
+/**
+ * The selectable change blocks of one file, as git sees them.
+ *
+ * `git diff -U0` splits the file at every run of changed lines and gives each
+ * one its own `@@` header, which is the same granularity the panel draws from
+ * its rows. A file whose change is a single block gets nothing here: there is
+ * nothing to choose, so the panel keeps committing the whole file.
+ * @param {string} root - repository root.
+ * @param {string} relativePath - repository-relative path.
+ * @param {string | null} source - rename source path, when the entry has one.
+ * @param {object} settings - normalized row configuration.
+ * @returns {Promise<Array<object> | null>} blocks, or null when the file cannot
+ *   be staged part by part.
+ */
+async function changeBlocksOf(root, relativePath, source, settings) {
+  // A rename carries path metadata the panel cannot re-apply line by line, and
+  // a file with no old line numbers (added) is one block by definition.
+  if (source !== null) return null
+  const head = await runGit(
+    root, ['diff', '--no-color', '--no-ext-diff', '-U0', 'HEAD', '--', relativePath],
+    { timeoutMs: GIT_TIMEOUT_MS }, settings,
+  )
+  // A cut-off diff would leave the panel ticking over hunks it never saw.
+  if (head.code !== 0 || head.stdout === '' || head.truncated) return null
+  const blocks = []
+  for (const line of head.stdout.split('\n')) {
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line)
+    if (hunk === null) continue
+    const oldStart = Number(hunk[1])
+    const oldLines = hunk[2] === undefined ? 1 : Number(hunk[2])
+    const newStart = Number(hunk[3])
+    const newLines = hunk[4] === undefined ? 1 : Number(hunk[4])
+    blocks.push({
+      id: blocks.length,
+      oldStart,
+      oldLines,
+      newStart,
+      newLines,
+      header: line,
+      // Both sides empty is git's own impossible hunk; keep it out of the list.
+      selectable: oldLines > 0 || newLines > 0,
+    })
+  }
+  return blocks.length > 1 ? blocks : null
 }
 
 /**
@@ -1729,7 +1784,7 @@ function clipDiff(text, maxChars) {
  * @param {boolean} [amend] - whether to fold the changes into the last commit.
  * @returns {Promise<object>} commit payload with a fresh status.
  */
-async function commitOf(cwd, sessionId, message, paths, settings, touchedBySession, push = false, amend = false) {
+async function commitOf(cwd, sessionId, message, paths, settings, touchedBySession, push = false, amend = false, hunks = null) {
   if (!amend && (typeof message !== 'string' || message.trim() === '')) {
     throw new ApiError('empty-message', 'a commit message is required')
   }
@@ -1769,6 +1824,12 @@ async function commitOf(cwd, sessionId, message, paths, settings, touchedBySessi
     if (!commitPaths.includes(entry.path)) commitPaths.push(entry.path)
     if (entry.origPath !== null && !commitPaths.includes(entry.origPath)) commitPaths.push(entry.origPath)
   }
+  /*
+   * An amend that names no files keeps both path lists empty: it rewrites the
+   * last commit's message and leaves every uncommitted change where it is.
+   * Only a plain commit falls back to the whole tree, which is how the agent
+   * tool commits when it names no paths.
+   */
   if (Array.isArray(paths) && paths.length > 0) {
     for (const raw of paths) {
       const relativePath = safeRelative(root, raw)
@@ -1778,7 +1839,7 @@ async function commitOf(cwd, sessionId, message, paths, settings, touchedBySessi
       }
       add(entry)
     }
-  } else {
+  } else if (amend !== true) {
     for (const entry of changed) add(entry)
   }
   if (addPaths.length === 0 && amend !== true) {
@@ -1794,9 +1855,24 @@ async function commitOf(cwd, sessionId, message, paths, settings, touchedBySessi
       `resolve these conflicts before committing: ${[...new Set(conflicts)].join(', ')}`,
     )
   }
-  const addResult = await runGit(root, ['add', '-A', '--', ...addPaths], { timeoutMs: 120_000 }, settings)
-  if (addResult.code !== 0) {
-    throw new ApiError('git-failed', addResult.stderr || 'git add failed', 500)
+  const byPath = new Map(changed.map(entry => [entry.path, entry]))
+  const hunkSelection = hunkSelectionOf(hunks, byPath, commitPaths)
+  if (hunkSelection !== null && amend === true) {
+    throw new ApiError('hunks-amend', 'a partial commit needs its own message')
+  }
+  const wholePaths = hunkSelection === null
+    ? []
+    : commitPaths.filter(path => !hunkSelection.has(path))
+  if (hunkSelection !== null) {
+    return await commitHunksOf(root, sessionId, trimmed, hunkSelection, wholePaths, push, settings, touchedBySession)
+  }
+  // `git add -A --` with no pathspec means the whole working tree, so a bare
+  // amend must skip it entirely rather than stage everything by accident.
+  if (addPaths.length > 0) {
+    const addResult = await runGit(root, ['add', '-A', '--', ...addPaths], { timeoutMs: 120_000 }, settings)
+    if (addResult.code !== 0) {
+      throw new ApiError('git-failed', addResult.stderr || 'git add failed', 500)
+    }
   }
   const commitArgs = ['commit']
   if (amend === true) {
@@ -1806,7 +1882,7 @@ async function commitOf(cwd, sessionId, message, paths, settings, touchedBySessi
   } else {
     commitArgs.push('-F', '-', '--cleanup=whitespace')
   }
-  commitArgs.push('--', ...commitPaths)
+  if (commitPaths.length > 0) commitArgs.push('--', ...commitPaths)
   const commitResult = await runGit(
     root,
     commitArgs,
@@ -1834,6 +1910,161 @@ async function commitOf(cwd, sessionId, message, paths, settings, touchedBySessi
     push: pushResult,
     status,
   }
+}
+
+/**
+ * Normalize the panel's block selection, or null when this is a plain commit.
+ *
+ * `hunks` arrives as `[{ path, ids }]`, the ids being positions in the
+ * `blocks` list that `preview` returned for that file. A path that no longer
+ * has a change, or an id past the end of a diff that has since shifted, is a
+ * stale panel rather than a hostile one, and is refused by name.
+ * @param {unknown} hunks - the raw payload field.
+ * @param {Map<string, object>} byPath - changed entries by path.
+ * @param {Array<string>} commitPaths - paths the panel asked to commit.
+ * @returns {Map<string, Array<number>> | null} selected block ids per path.
+ */
+function hunkSelectionOf(hunks, byPath, commitPaths) {
+  if (!Array.isArray(hunks) || hunks.length === 0) return null
+  const selection = new Map()
+  for (const row of hunks) {
+    if (row === null || typeof row !== 'object') continue
+    const path = typeof row.path === 'string' ? row.path : ''
+    const entry = byPath.get(path)
+    // A rename carries path metadata no line patch can reproduce; it commits whole.
+    if (path === '' || !commitPaths.includes(path) || entry === undefined || entry.origPath !== null) {
+      throw new ApiError('stale-hunks', `"${path}" cannot be committed in blocks`)
+    }
+    const ids = Array.isArray(row.ids) ? row.ids.map(Number) : []
+    for (const id of ids) {
+      if (!Number.isInteger(id) || id < 0) {
+        throw new ApiError('stale-hunks', `"${path}" was given a block id that is not a number`)
+      }
+    }
+    if (!selection.has(path)) selection.set(path, [])
+    for (const id of ids) {
+      if (!selection.get(path).includes(id)) selection.get(path).push(id)
+    }
+    selection.set(path, selection.get(path).sort((left, right) => left - right))
+  }
+  return selection.size > 0 ? selection : null
+}
+
+/**
+ * Commit whole files plus selected change blocks, without touching the real
+ * index or the working tree.
+ *
+ * The commit is built on a throwaway index: `read-tree HEAD` seeds it from the
+ * last commit, each chosen block is applied with `git apply --cached`, whole
+ * files are added from the working tree as usual, and `git commit` records
+ * that index with no pathspec. The user's own staged state never sees any of
+ * this, and a file left with no selected block simply does not appear in the
+ * commit.
+ * @param {string} root - repository root.
+ * @param {string | undefined} sessionId - panel session, for the fresh status.
+ * @param {string} message - trimmed commit message.
+ * @param {Map<string, Array<number>>} selection - block ids per hunked path.
+ * @param {Array<string>} wholePaths - selected paths committed from the working tree.
+ * @param {boolean} push - push after the commit answers.
+ * @param {object} settings - normalized row configuration.
+ * @param {Map<string, Set<string>>} touchedBySession - Session-touched paths.
+ * @returns {Promise<object>} commit payload with a fresh status.
+ */
+async function commitHunksOf(root, sessionId, message, selection, wholePaths, push, settings, touchedBySession) {
+  const dir = await mkdtemp(join(tmpdir(), 'dshgc-index-'))
+  const env = { GIT_INDEX_FILE: join(dir, 'index') }
+  try {
+    const seed = await runGit(root, ['read-tree', 'HEAD'], { env }, settings)
+    if (seed.code !== 0) {
+      throw new ApiError('git-failed', seed.stderr || 'git read-tree failed', 500)
+    }
+    const committed = []
+    for (const [path, ids] of selection) {
+      if (ids.length === 0) continue
+      const patch = await hunksPatchOf(root, path, ids, settings)
+      const applied = await runGit(
+        root, ['apply', '--cached', '--unidiff-zero', '--whitespace=nowarn', '-'], { env, input: patch }, settings,
+      )
+      if (applied.code !== 0) {
+        throw new ApiError('hunks-failed', `git apply failed for ${path}: ${applied.stderr || 'the blocks no longer fit the file'}`)
+      }
+      committed.push(path)
+    }
+    if (wholePaths.length > 0) {
+      const added = await runGit(root, ['add', '-A', '--', ...wholePaths], { env, timeoutMs: 120_000 }, settings)
+      if (added.code !== 0) {
+        throw new ApiError('git-failed', added.stderr || 'git add failed', 500)
+      }
+      committed.push(...wholePaths.filter(path => !committed.includes(path)))
+    }
+    if (committed.length === 0) {
+      throw new ApiError('nothing-to-commit', 'every block was unticked, so there is nothing left to commit')
+    }
+    const commitResult = await runGit(
+      root, ['commit', '-F', '-', '--cleanup=whitespace'],
+      { env, input: message + '\n', timeoutMs: 180_000 }, settings,
+    )
+    if (commitResult.code !== 0) {
+      throw new ApiError('commit-failed', commitResult.stderr || commitResult.stdout || 'git commit failed')
+    }
+    const logResult = await runGit(root, ['log', '-1', '--pretty=%h%x00%s'], undefined, settings)
+    const [hash, subject] = logResult.stdout.split('\0')
+    let status = null
+    try {
+      status = await statusOf(root, sessionId, settings, touchedBySession)
+    } catch {
+      status = null
+    }
+    const pushResult = push ? await pushOf(root, settings) : null
+    return { commit: { hash: (hash ?? '').trim(), subject: (subject ?? '').trim(), files: committed }, push: pushResult, status }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Rebuild a patch holding only the chosen `-U0` hunks of one file.
+ *
+ * The panel picks blocks by their order in the same `git diff -U0 HEAD` output,
+ * so the ids are re-read here rather than trusted from the browser: a file the
+ * user has edited since the preview moves its blocks, and applying the wrong
+ * lines is exactly what this must never do. The `index` metadata line is
+ * dropped; `git apply` relocates each hunk by its own `@@` counts.
+ * @param {string} root - repository root.
+ * @param {string} path - repository-relative path.
+ * @param {Array<number>} ids - selected block positions.
+ * @param {object} settings - normalized row configuration.
+ * @returns {string} a patch for `git apply --cached`.
+ */
+async function hunksPatchOf(root, path, ids, settings) {
+  const diff = await runGit(
+    root, ['diff', '--no-color', '--no-ext-diff', '-U0', 'HEAD', '--', path], { timeoutMs: GIT_TIMEOUT_MS }, settings,
+  )
+  if (diff.code !== 0) throw new ApiError('git-failed', diff.stderr || 'git diff failed', 500)
+  const lines = diff.stdout.split('\n')
+  const first = lines.findIndex(line => line.startsWith('@@'))
+  if (first < 0) {
+    throw new ApiError('stale-hunks', `${path} no longer has line changes to commit in blocks`)
+  }
+  const hunks = []
+  let current = null
+  for (const line of lines.slice(first)) {
+    if (line.startsWith('@@')) {
+      current = [line]
+      hunks.push(current)
+    } else if (current !== null) {
+      current.push(line)
+    }
+  }
+  for (const id of ids) {
+    if (id >= hunks.length) {
+      throw new ApiError('stale-hunks', `${path} has ${hunks.length} change blocks; block ${id} no longer exists`)
+    }
+  }
+  const header = lines.slice(0, first).filter(line => !line.startsWith('index '))
+  const picked = []
+  for (const id of ids) picked.push(...hunks[id])
+  return header.join('\n') + '\n' + picked.join('\n') + '\n'
 }
 
 /**
@@ -2134,6 +2365,280 @@ async function gitignoreOf(cwd, sessionId, path, settings, touchedBySession) {
 }
 
 /* ============================== branch & sync ============================== */
+
+/* ============================== AI commit message ============================== */
+
+/** Diff characters sent to the model; a bulk change set is cut with a marker. */
+const GENERATE_DIFF_BUDGET = 12_000
+/** Output budget: one subject line, or a subject plus a short body. */
+const GENERATE_MAX_TOKENS = 512
+/** A stalled provider must not leave the panel spinning forever. */
+const GENERATE_TIMEOUT_MS = 30_000
+
+/**
+ * Draft a commit message for the selected paths with the harness LLM service.
+ *
+ * The service is read per request through `ctx.get` and never injected: a
+ * deployment without an LLM layer answers with a clean 503, and the panel keeps
+ * manual input working. Only the diff is sent; nothing is staged or committed.
+ * @param {unknown} cwd - project directory.
+ * @param {unknown} paths - repository-relative selection (all changes when omitted).
+ * @param {unknown} language - prompt language, 'zh' or anything else for English.
+ * @param {object} settings - normalized row configuration.
+ * @param {import('@deepseek-ai/cordis').Context} ctx - host context for the LLM service.
+ * @returns {Promise<{ message: string, model: string }>} the drafted message.
+ */
+async function generateOf(cwd, paths, language, settings, ctx) {
+  const root = await repoRoot(cwd, settings)
+  const statusResult = await runGit(root, ['status', '--porcelain=v2', '-z', '--untracked-files=all'], undefined, settings)
+  if (statusResult.code !== 0) {
+    throw new ApiError('git-failed', statusResult.stderr || 'git status failed', 500)
+  }
+  const changed = parseStatus(statusResult.stdout).files
+  const allowed = new Map()
+  for (const entry of changed) {
+    allowed.set(entry.path, entry)
+    if (entry.origPath !== null) allowed.set(entry.origPath, entry)
+  }
+  const chosen = []
+  if (Array.isArray(paths) && paths.length > 0) {
+    for (const raw of paths) {
+      const entry = allowed.get(safeRelative(root, raw))
+      // A path the panel still lists but git no longer reports is skipped
+      // quietly: the selection may be a beat stale, and generation is a read.
+      if (entry !== undefined && !chosen.includes(entry)) chosen.push(entry)
+    }
+  } else {
+    chosen.push(...changed)
+  }
+  if (chosen.length === 0) {
+    throw new ApiError('nothing-to-describe', 'there are no uncommitted changes to describe')
+  }
+  const diff = await collectDiff(root, chosen, settings)
+  if (diff === '') {
+    throw new ApiError('nothing-to-describe', 'the selected changes have no text diff to describe')
+  }
+  const route = resolveModelRoute(ctx)
+  const llm = typeof ctx.get === 'function' ? ctx.get('llm') : undefined
+  if (!llm || typeof llm.stream !== 'function') {
+    throw new ApiError('llm-unavailable', 'the host LLM service is not available in this deployment', 503)
+  }
+  if (route === undefined) {
+    throw new ApiError('model-unknown', 'no default model is configured for this session', 503)
+  }
+  const prompt = commitPromptOf(language, chosen.map(entry => entry.path), diff)
+  // A one-line message needs no deliberation, yet adapters default to a high
+  // reasoning effort that can spend the whole output budget on thinking. Ask
+  // for the lowest level the model advertises; omit it when it advertises none.
+  const effort = await lowestReasoningEffort(llm, route)
+  const message = await streamTextOf(llm, route, prompt, effort)
+  return { message, model: `${route.provider}/${route.model}` }
+}
+
+/**
+ * The default model route a new conversation would use, read tolerantly.
+ * @param {object} ctx - host context.
+ * @returns {{ provider: string, model: string } | undefined} the route, if any.
+ */
+function resolveModelRoute(ctx) {
+  const service = typeof ctx.get === 'function' ? ctx.get('agentDefaultModel') : undefined
+  const selection = typeof service?.currentSelection === 'function' ? service.currentSelection() : undefined
+  if (selection === null || typeof selection !== 'object') return undefined
+  const provider = typeof selection.provider === 'string' ? selection.provider.trim() : ''
+  const model = typeof selection.model === 'string' ? selection.model.trim() : ''
+  if (provider === '' || model === '') return undefined
+  return { provider, model }
+}
+
+/**
+ * Concatenate the selected files' diffs against HEAD up to the model budget.
+ *
+ * `git diff HEAD` covers index and worktree changes at once, which is exactly
+ * what a commit of these paths would record. Untracked files have no HEAD side,
+ * so their content is synthesized as an all-added patch; both walks stop as soon
+ * as the budget is spent.
+ * @param {string} root - repository root.
+ * @param {Array<object>} entries - selected status entries.
+ * @param {object} settings - normalized row configuration.
+ * @returns {Promise<string>} patch text, truncated with a marker when needed.
+ */
+async function collectDiff(root, entries, settings) {
+  const parts = []
+  let spent = 0
+  for (const entry of entries) {
+    if (spent >= GENERATE_DIFF_BUDGET) break
+    let text = ''
+    if (entry.kind === 'untracked') {
+      text = await untrackedPatch(root, entry.path, GENERATE_DIFF_BUDGET - spent)
+    } else {
+      const pathspec = ['--', entry.path]
+      if (entry.origPath !== null) pathspec.push(entry.origPath)
+      const result = await runGit(
+        root, ['diff', '--no-color', '--no-ext-diff', 'HEAD', ...pathspec], { timeoutMs: 60_000 }, settings,
+      )
+      if (result.code === 0) text = result.stdout
+    }
+    if (text === '') continue
+    parts.push(text)
+    spent += text.length
+  }
+  const joined = parts.join('\n')
+  if (joined.length <= GENERATE_DIFF_BUDGET) return joined
+  return `${joined.slice(0, GENERATE_DIFF_BUDGET)}\n...(diff truncated)`
+}
+
+/**
+ * Read one untracked file as an all-added patch, capped by the remaining budget.
+ * @param {string} root - repository root.
+ * @param {string} path - repository-relative path.
+ * @param {number} budget - characters this patch may still use.
+ * @returns {Promise<string>} patch text, empty for a binary or unreadable file.
+ */
+async function untrackedPatch(root, path, budget) {
+  try {
+    const info = await stat(resolve(root, path))
+    if (!info.isFile() || info.size > 256 * 1024) return ''
+    const buffer = await readFile(resolve(root, path))
+    if (buffer.subarray(0, 8_192).includes(0)) return ''
+    const header = `--- /dev/null\n+++ b/${path}\n`
+    const body = buffer.toString('utf8').split('\n').map(line => `+${line}`).join('\n')
+    return (header + body).slice(0, budget)
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * The Conventional Commits prompt for one pending change set.
+ * @param {unknown} language - 'zh' for Chinese, anything else for English.
+ * @param {Array<string>} files - the changed paths the diff covers.
+ * @param {string} diff - the (already budgeted) patch text.
+ * @returns {{ system: string, user: string }} the two prompt halves.
+ */
+function commitPromptOf(language, files, diff) {
+  const fileList = files.join('\n')
+  if (language === 'zh') {
+    return {
+      system: '你是 git 提交信息生成助手。根据给定的文件清单与差异，生成一行 Conventional Commits 风格的中文提交信息'
+        + '（类型前缀：feat/fix/refactor/chore/docs/test/perf/style，必要时可附简短正文）。'
+        + '只输出提交信息本身，不要解释。',
+      user: `改动的文件：\n${fileList}\n\n差异：\n${diff}`,
+    }
+  }
+  return {
+    system: 'You are a git commit message assistant. Based on the given file list and diff, write a one-line'
+      + ' Conventional Commits style commit message in English (type prefix: feat/fix/refactor/chore/docs/test/perf/style,'
+      + ' with a short body when needed). Output only the commit message itself, no explanation.',
+    user: `Changed files:\n${fileList}\n\nDiff:\n${diff}`,
+  }
+}
+
+/**
+ * The lowest reasoning effort one model advertises, from its resolved model
+ * info. Effort ids are adapter-owned, so this only ranks the well-known ladder
+ * and falls back to the adapter's own first entry.
+ * @param {object} llm - the host `llm` service.
+ * @param {{ provider: string, model: string }} route - the model to inspect.
+ * @returns {Promise<string | undefined>} the effort to request, or undefined
+ *   when the model exposes no reasoning ladder (or the lookup fails).
+ */
+async function lowestReasoningEffort(llm, route) {
+  if (typeof llm.resolveModelInfo !== 'function') return undefined
+  const info = await Promise.resolve(llm.resolveModelInfo(route.provider, route.model)).catch(() => undefined)
+  const efforts = info?.reasoning?.efforts
+  if (!Array.isArray(efforts)) return undefined
+  const ladder = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+  const ids = efforts.map(entry => (typeof entry?.id === 'string' ? entry.id : '')).filter(id => id !== '')
+  let best
+  let bestRank = Number.POSITIVE_INFINITY
+  for (const id of ids) {
+    const rank = ladder.indexOf(id)
+    if (rank < 0 || rank >= bestRank) continue
+    best = id
+    bestRank = rank
+  }
+  return best ?? ids[0]
+}
+
+/**
+ * Run one generation stream and collect its text.
+ *
+ * The LLM package is not a dependency of this plugin, so the chunks are
+ * assembled here instead of through its BlockAssembler: visible output arrives
+ * as `text-delta` chunks, and the terminal `finish` chunk carries the outcome.
+ * A protocol mismatch fails as a clean error, never as an unhandled throw.
+ * @param {object} llm - the host `llm` service.
+ * @param {{ provider: string, model: string }} route - the model to call.
+ * @param {{ system: string, user: string }} prompt - the two prompt halves.
+ * @param {string} [effort] - reasoning effort to request, omitted when unknown.
+ * @returns {Promise<string>} the drafted message.
+ */
+async function streamTextOf(llm, route, prompt, effort) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), GENERATE_TIMEOUT_MS)
+  const pieces = []
+  let finishKind = 'stop'
+  try {
+    for await (const chunk of llm.stream({
+      provider: route.provider,
+      model: route.model,
+      system: prompt.system,
+      messages: [{
+        role: 'user',
+        content: [{ type: 'text', text: prompt.user }],
+        source: { kind: 'plugin', plugin: 'dsh-git-commit' },
+      }],
+      maxTokens: GENERATE_MAX_TOKENS,
+      signal: controller.signal,
+      ...(effort === undefined ? {} : { reasoningEffort: effort }),
+    })) {
+      if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') pieces.push(chunk.text)
+      else if (chunk?.type === 'finish') finishKind = String(chunk.reason?.kind ?? 'stop')
+    }
+  } catch (error) {
+    throw new ApiError(
+      'generate-failed',
+      error instanceof Error && error.name === 'AbortError'
+        ? `the model did not answer within ${Math.round(GENERATE_TIMEOUT_MS / 1000)}s`
+        : messageOf(error),
+      502,
+    )
+  } finally {
+    clearTimeout(timer)
+  }
+  if (finishKind === 'error' || finishKind === 'aborted') {
+    throw new ApiError('generate-failed', `the model call ended with "${finishKind}"`, 502)
+  }
+  const message = cleanGeneratedMessage(pieces.join(''))
+  if (message === '') {
+    throw new ApiError(
+      'generate-failed',
+      finishKind === 'max-tokens'
+        ? 'the model used its whole budget on thinking and returned no text'
+        : 'the model returned an empty message',
+      502,
+    )
+  }
+  return message
+}
+
+/**
+ * Strip the scaffolding models wrap a one-line message in: code fences,
+ * surrounding quotes, blank runs. The result lands straight in the commit box.
+ * @param {string} text - raw model output.
+ * @returns {string} the message alone, or empty when nothing survived.
+ */
+function cleanGeneratedMessage(text) {
+  const withoutFence = String(text ?? '')
+    .replace(/\r/g, '')
+    .split('\n')
+    .filter(line => !line.trimStart().startsWith('```'))
+    .map(line => line.trimEnd())
+    .join('\n')
+    .trim()
+  const quoted = /^["'“”](.*)["'“”]$/s.exec(withoutFence)
+  return (quoted !== null ? quoted[1].trim() : withoutFence).slice(0, MAX_MESSAGE_CHARS)
+}
 
 /** `for-each-ref` layout for a local branch: name, upstream, track, subject. */
 const LOCAL_REF_FORMAT = '%(refname:short)\t%(upstream:short)\t%(upstream:track)\t%(contents:subject)'

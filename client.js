@@ -196,6 +196,12 @@ window.__ModuleLoader__.load({
     let placementForm = null
     /** Components watching the form's arrival and departure. */
     const placementFormListeners = new Set()
+    /** The host locale service, set once in apply; it answers which language
+     *  the model should draft in. Null on a build that mounts without it. */
+    let localeRef = null
+    /** The host locale service, set once at mount; the AI draft asks the model
+     *  in whichever language the interface is running. */
+    let localeService = null
 
     /**
      * Publish the configuration form (or its loss) to mounted panels.
@@ -589,9 +595,19 @@ window.__ModuleLoader__.load({
       'commit.submit': '提交选中文件',
       'commit.submitting': '正在提交…',
       'commit.amend': '修改上次提交',
-      'commit.amendHint': '将勾选的改动并入上一次提交（替换它，不新增提交）。留空则沿用上次说明；若上次提交已推送，之后需要强推。',
+      'commit.amendHint': '将勾选的改动并入上一次提交（替换它，不新增提交）。不勾文件时只重写说明，工作区的改动不受影响；说明留空则沿用上次说明。若上次提交已推送，之后需要强推。',
       'commit.hint': '只提交勾选的文件；未勾选的改动会保留在工作区。⌘/Ctrl + Enter 提交。',
       'commit.count': '已选 {count} / {total}',
+      'commit.history': '最近提交说明',
+      'hunk.on': '提交此改动块',
+      'hunk.off': '不提交此改动块（点击恢复）',
+      'notice.noBlocks': '这个文件的改动块全部取消勾选了：要么勾回一块，要么取消勾选该文件。',
+      'commit.generate': 'AI 生成提交说明',
+      'commit.generating': '生成中…',
+      'commit.stopGenerate': '停止生成（再点一次）',
+      'notice.generated': '已填入生成的提交说明',
+      'error.generate': '生成失败：{message}',
+      'commit.historyEmpty': '这个项目还没有提交记录。',
       'preview.hint': '在左侧点击一个文件，这里会显示它的变更内容。',
       'list.dblHint': '双击文件行，在外部打开比对。',
       'commitfile.dblHint': '双击文件名，在外部打开该文件的比对。',
@@ -908,9 +924,19 @@ window.__ModuleLoader__.load({
       'commit.submit': 'Commit selected',
       'commit.submitting': 'Committing…',
       'commit.amend': 'Amend last commit',
-      'commit.amendHint': 'Fold the checked changes into the last commit (replaces it, no new commit). Leave the message empty to keep the old one; if that commit was already pushed, force-push afterwards.',
+      'commit.amendHint': 'Fold the checked changes into the last commit (replaces it, no new commit). With nothing checked only the message is rewritten and the working tree is left alone; leave the box empty to keep the old message. If that commit was already pushed, force-push afterwards.',
       'commit.hint': 'Only checked files are committed; unchecked changes stay in the working tree. ⌘/Ctrl + Enter commits.',
       'commit.count': '{count} of {total} selected',
+      'commit.history': 'Recent commit messages',
+      'hunk.on': 'Commit this change block',
+      'hunk.off': 'Leave this change block out (click to include it)',
+      'notice.noBlocks': 'Every change block in this file is unticked: tick one back, or uncheck the file.',
+      'commit.generate': 'Generate a message with AI',
+      'commit.generating': 'Generating…',
+      'commit.stopGenerate': 'Stop generating (click again)',
+      'notice.generated': 'Generated commit message filled in',
+      'error.generate': 'Generation failed: {message}',
+      'commit.historyEmpty': 'This project has no saved commit message yet.',
       'preview.hint': 'Select a file on the left to see its change here.',
       'list.dblHint': 'Double-click a file row to open its diff externally.',
       'commitfile.dblHint': 'Double-click a file to open its diff externally.',
@@ -1315,6 +1341,65 @@ window.__ModuleLoader__.load({
         const key = 'dsh-git-commit.draft.' + cwd
         if (text === '') window.localStorage.removeItem(key)
         else window.localStorage.setItem(key, text)
+      } catch {
+        /* storage can be unavailable */
+      }
+    }
+
+    /**
+     * The language the panel is drawing in, for the AI draft's prompt.
+     * @returns {'zh' | 'en'} the active locale, English when unknown.
+     */
+    function currentLanguage() {
+      try {
+        const active = localeRef?.getLocale?.()?.active ?? localeRef?.getSnapshot?.()?.active
+        return active === 'zh' ? 'zh' : 'en'
+      } catch {
+        return 'en'
+      }
+    }
+
+    /** Prefix of the per-project commit-message history. */
+    const MSG_HISTORY_KEY = 'dsh-git-commit.msg-history.v1.'
+    /** How many messages one project keeps. */
+    const MSG_HISTORY_LIMIT = 20
+
+    /**
+     * The messages this project committed recently, newest first. Stored per
+     * project like the draft, so switching projects never shows the wrong list.
+     * @param {string} cwd - project directory.
+     * @returns {Array<string>} saved messages; empty when there are none.
+     */
+    function readMessageHistory(cwd) {
+      try {
+        const raw = window.localStorage.getItem(MSG_HISTORY_KEY + cwd)
+        if (typeof raw !== 'string' || raw === '') return []
+        const parsed = JSON.parse(raw)
+        if (!Array.isArray(parsed)) return []
+        return parsed
+          .filter(item => typeof item === 'string' && item.trim() !== '')
+          .slice(0, MSG_HISTORY_LIMIT)
+      } catch {
+        return []
+      }
+    }
+
+    /**
+     * Remember one committed message: newest first, duplicates dropped, the
+     * list capped. An empty message (an amend that kept the old one) stores
+     * nothing.
+     * @param {string} cwd - project directory.
+     * @param {string} text - the message that went into the commit.
+     */
+    function pushMessageHistory(cwd, text) {
+      const trimmed = String(text ?? '').trim()
+      if (cwd === '' || trimmed === '') return
+      const rest = readMessageHistory(cwd).filter(item => item.trim() !== trimmed)
+      try {
+        window.localStorage.setItem(
+          MSG_HISTORY_KEY + cwd,
+          JSON.stringify([trimmed, ...rest].slice(0, MSG_HISTORY_LIMIT)),
+        )
       } catch {
         /* storage can be unavailable */
       }
@@ -1940,7 +2025,21 @@ window.__ModuleLoader__.load({
       const [message, setMessage] = useState('')
       // Amending rewrites the last commit; its checkbox lives by the message.
       const [amend, setAmend] = useState(false)
+      /** The recent-messages dropdown beside the commit box. */
+      const [msgHistoryOpen, setMsgHistoryOpen] = useState(false)
+      /** Its rows, read from storage at open time. */
+      const [msgHistory, setMsgHistory] = useState([])
+      const msgHistoryWrapRef = useRef(null)
       const [busy, setBusy] = useState(false)
+      // The AI draft runs on its own flag: it must not lock the commit box,
+      // and a second click while it runs stands the call down.
+      const [generating, setGenerating] = useState(false)
+      const generateAbortRef = useRef(null)
+      // Blocks the user ticked OFF for the previewed file, by file path. The
+      // default is every block in, so an untouched panel commits whole files.
+      const [excludedHunks, setExcludedHunks] = useState(() => new Map())
+      const excludedHunksRef = useRef(excludedHunks)
+      excludedHunksRef.current = excludedHunks
       const [notice, setNotice] = useState(null)
       // The diff pane's editing, scroll sync and splitter live in one hook so
       // the external diff tab runs the exact same machinery as the inline one.
@@ -2242,6 +2341,27 @@ window.__ModuleLoader__.load({
        * column stays empty.
        * @param {object} file - status entry.
        */
+      const clearHunkExclusions = useCallback((path) => {
+        setExcludedHunks(current => (current.has(path) ? new Map() : current))
+      }, [])
+
+      /**
+       * Tick one change block of the open preview in or out of the commit.
+       * @param {string} path - the file the block belongs to.
+       * @param {number} id - block id from the Host's `-U0` hunk list.
+       */
+      const toggleHunkBlock = useCallback((path, id) => {
+        setExcludedHunks(current => {
+          const next = new Map(current)
+          const off = new Set(next.get(path) ?? [])
+          if (off.has(id)) off.delete(id)
+          else off.add(id)
+          if (off.size === 0) next.delete(path)
+          else next.set(path, off)
+          return next
+        })
+      }, [])
+
       const openPreview = useCallback(async (file) => {
         const token = diffTokenRef.current + 1
         diffTokenRef.current = token
@@ -2257,6 +2377,7 @@ window.__ModuleLoader__.load({
           return
         }
         setPreview({ loading: true, path: file.path })
+        clearHunkExclusions(file.path)
         try {
           const [result, read] = await Promise.all([
             api('preview', { cwd, path: file.path, origPath: file.origPath }),
@@ -2635,6 +2756,15 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setNotice(null)
         try {
+          // Ticked means "all blocks"; one open preview can cut blocks out of
+          // its own file, and the host rebuilds each patch from git's own view.
+          // Amending folds whole files into the last commit; a block cut needs
+          // its own new commit, so the rail is off and no hunks go out.
+          const hunks = amend ? [] : hunksPayloadOf(preview, excludedHunks, selectedFiles)
+          if (hunks.length === 1 && hunks[0].ids.length === 0) {
+            setNotice({ kind: 'error', text: t('notice.noBlocks') })
+            return
+          }
           const result = await api('commit', {
             cwd,
             sessionId,
@@ -2642,9 +2772,14 @@ window.__ModuleLoader__.load({
             paths: selectedFiles.map(file => file.path),
             push: withPush === true,
             amend,
+            ...(hunks.length > 0 ? { hunks } : {}),
           })
           setMessage('')
           writeDraft(cwd, '')
+          setExcludedHunks(new Map())
+          // The message just landed in history, newest first, and the panel
+          // re-reads the list when the dropdown next opens.
+          if (trimmed !== '') pushMessageHistory(cwd, trimmed)
           setAmend(false)
           setSelectedPath('')
           setPreview(null)
@@ -2671,7 +2806,49 @@ window.__ModuleLoader__.load({
           busyRef.current = false
           setBusy(false)
         }
-      }, [amend, busy, cwd, flushSave, message, refresh, selectedFiles, t, view])
+      }, [amend, busy, cwd, excludedHunks, flushSave, message, preview, refresh, selectedFiles, t, view])
+
+      /**
+       * Ask the model to describe the selected files and drop the answer into
+       * the message box. Pressing the button again while it is still writing
+       * hangs the call up and leaves whatever is there untouched.
+       */
+      const generateMessage = useCallback(async () => {
+        if (generating) {
+          generateAbortRef.current?.abort()
+          return
+        }
+        if (busy || selectedFiles.length === 0) {
+          setNotice({ kind: 'error', text: t('notice.noFiles') })
+          return
+        }
+        // The model reads the diff from disk, so unsaved edits must land first.
+        await flushSave()
+        const controller = new AbortController()
+        generateAbortRef.current = controller
+        setGenerating(true)
+        setNotice(null)
+        try {
+          const data = await api('generate', {
+            cwd,
+            paths: selectedFiles.map(file => file.path),
+            language: currentLanguage(),
+          }, controller.signal)
+          setMessage(data.message)
+          writeDraft(cwd, data.message)
+          textareaRef.current?.focus()
+          setNotice({ kind: 'ok', text: t('notice.generated') })
+        } catch (error) {
+          if (error?.name === 'AbortError') {
+            setNotice({ kind: 'info', text: t('op.cancelled', { label: t('commit.generate') }) })
+          } else {
+            setNotice({ kind: 'error', text: t('error.generate', { message: errorText(t, error) }) })
+          }
+        } finally {
+          generateAbortRef.current = null
+          setGenerating(false)
+        }
+      }, [busy, cwd, flushSave, generating, selectedFiles, t])
 
       const initRepository = useCallback(async () => {
         if (busy || cwd === '') return
@@ -2789,7 +2966,8 @@ window.__ModuleLoader__.load({
       // and a window blur covers presses that land in another frame or app.
       useEffect(() => {
         if (!settingsOpen && !branchOpen && !histBranchOpen && dialog === null
-          && rollbackTarget === null && commitMenu === null && fileMenu === null) return undefined
+          && rollbackTarget === null && commitMenu === null && fileMenu === null
+          && !msgHistoryOpen) return undefined
         // The shell and the panel can live in different documents (frames), so
         // a press in the sidebar or a sibling pane never reaches this frame's
         // own document. Walk up to the top and listen on every ancestor too.
@@ -2830,6 +3008,10 @@ window.__ModuleLoader__.load({
             const box = fileMenuRef.current
             if (box === null || !box.contains(event.target)) setFileMenu(null)
           }
+          if (msgHistoryOpen) {
+            const box = msgHistoryWrapRef.current
+            if (box === null || !box.contains(event.target)) setMsgHistoryOpen(false)
+          }
           // Modal masks only span the panel; a press beyond it dismisses too.
           const root = rootRef.current
           if (root === null || !root.contains(event.target)) {
@@ -2844,6 +3026,7 @@ window.__ModuleLoader__.load({
           setHistBranchOpen(false)
           setCommitMenu(null)
           setFileMenu(null)
+          setMsgHistoryOpen(false)
           setDialog(null)
           setRollbackTarget(null)
         }
@@ -2853,7 +3036,7 @@ window.__ModuleLoader__.load({
           for (const doc of docs) doc.removeEventListener('pointerdown', onPointerDown, true)
           window.removeEventListener('blur', onBlur)
         }
-      }, [settingsOpen, branchOpen, histBranchOpen, dialog, rollbackTarget, commitMenu, fileMenu])
+      }, [settingsOpen, branchOpen, histBranchOpen, dialog, rollbackTarget, commitMenu, fileMenu, msgHistoryOpen])
 
       // The branch table belongs to one project, so a switch drops the old answer.
       useEffect(() => {
@@ -3214,6 +3397,29 @@ window.__ModuleLoader__.load({
           y: event.clientY - (box === null ? 0 : box.top),
         })
       }, [historyHash, openCommit])
+
+      /**
+       * Open the recent-messages dropdown beside the commit box. The list is
+       * read at open time so a commit made elsewhere in the panel shows up
+       * without a remount.
+       */
+      const toggleMsgHistory = useCallback(() => {
+        setMsgHistoryOpen(previous => {
+          const next = !previous
+          if (next) setMsgHistory(readMessageHistory(cwd))
+          return next
+        })
+      }, [cwd])
+
+      /**
+       * Put one remembered message into the commit box and dismiss the list.
+       * @param {string} text - the saved message.
+       */
+      const pickMessage = useCallback((text) => {
+        setMsgHistoryOpen(false)
+        setMessage(text)
+        textareaRef.current?.focus()
+      }, [])
 
       /**
        * Put one piece of text on the clipboard, falling back to the old
@@ -4241,6 +4447,7 @@ window.__ModuleLoader__.load({
           onCommitMenuAction: runCommitMenuAction, commitMenuBusy: opBusy,
           fileMenu, fileMenuRef, onFileMenu: openFileMenu,
           onFileMenuAction: runFileMenuAction, fileMenuBusy: busy || opBusy,
+          blockToggles: excludedHunks, onToggleBlock: amend ? undefined : toggleHunkBlock,
           fileHistoryPath,
           historyPathFilter: historyFilters.path,
           splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
@@ -4280,6 +4487,20 @@ window.__ModuleLoader__.load({
               }),
               h('span', null, t('commit.amend')),
             ),
+            h('span', { className: 'dshgc-msg-wrap', ref: msgHistoryWrapRef },
+              h('button', {
+                type: 'button',
+                className: 'dshgc-icon-button dshgc-tip',
+                title: t('commit.history'), 'aria-label': t('commit.history'), 'data-tip': t('commit.history'),
+                'aria-expanded': msgHistoryOpen,
+                onClick: toggleMsgHistory,
+              }, HistoryIcon()),
+              msgHistoryOpen ? renderMsgHistoryMenu({
+                t,
+                items: msgHistory,
+                onPick: pickMessage,
+              }) : null,
+            ),
           ),
           h('textarea', {
             ref: textareaRef,
@@ -4291,6 +4512,19 @@ window.__ModuleLoader__.load({
             onChange: event => { setMessage(event.target.value); if (notice?.kind === 'error' || notice?.kind === 'info') setNotice(null) },
           }),
           h('div', { className: 'dshgc-commit-actions' },
+            h('button', {
+              type: 'button',
+              className: 'dshgc-ghost',
+              // A draft needs files to describe; an amend with none has nothing
+              // to read, and a running commit must not be crossed.
+              disabled: busy || files.length === 0,
+              title: generating ? t('commit.stopGenerate') : t('commit.generate'),
+              'data-tip': generating ? t('commit.stopGenerate') : t('commit.generate'),
+              onClick: () => { void generateMessage() },
+            },
+              h('span', { className: generating ? 'dshgc-generate-dot' : undefined }, SparkleIcon()),
+              generating ? t('commit.generating') : t('commit.generate'),
+            ),
             h('button', {
               type: 'button',
               className: 'dshgc-primary',
@@ -4365,6 +4599,7 @@ window.__ModuleLoader__.load({
         saveState, editBodyRef, editGutterRef, onEditInput, externalDiff, openOnDblClick,
         seatPlacement, seatReady, onSeatChange, amend,
         fileMenu, fileMenuRef, onFileMenu, onFileMenuAction, fileMenuBusy,
+        blockToggles, onToggleBlock,
       } = view
       if (cwd === '') {
         return emptyState(t('empty.noProject.title'), t('empty.noProject.body'))
@@ -4578,7 +4813,7 @@ window.__ModuleLoader__.load({
           seatSwitcher === null ? null : h('div', { className: 'dshgc-colhead' }, seatSwitcher),
           renderPreview({
             preview, t, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
-            saveState, editBodyRef, editGutterRef, onEditInput,
+            saveState, editBodyRef, editGutterRef, onEditInput, blockToggles, onToggleBlock,
           })),
       ))
     }
@@ -4846,6 +5081,33 @@ window.__ModuleLoader__.load({
         style: { left: `${menu.x}px`, top: `${menu.y}px` },
         onContextMenu: event => { event.preventDefault() },
       }, ...children)
+    }
+
+    /**
+     * The dropdown the recent-messages button opens over the commit box.
+     * Each row is one saved message; clicking puts it back in the box.
+     * @param {object} view - `t`, `items`, `onPick`.
+     * @param {function} view.t - translate this plugin's dictionary.
+     * @param {Array<string>} view.items - the remembered messages, newest first.
+     * @param {(text: string) => void} view.onPick - fill one back into the box.
+     * @returns {React.ReactNode} the menu.
+     */
+    function renderMsgHistoryMenu({ t, items, onPick }) {
+      if (!Array.isArray(items) || items.length === 0) {
+        return h('div', { className: 'dshgc-commit-menu dshgc-msg-menu', role: 'menu', 'aria-label': t('commit.history') },
+          h('div', { className: 'dshgc-msg-history-empty' }, t('commit.historyEmpty')),
+        )
+      }
+      return h('div', { className: 'dshgc-commit-menu dshgc-msg-menu', role: 'menu', 'aria-label': t('commit.history') },
+        ...items.map((text, index) => h('button', {
+          key: `${index}`,
+          type: 'button',
+          role: 'menuitem',
+          className: 'dshgc-branch-op dshgc-commit-menu-item dshgc-msg-history-item',
+          title: text,
+          onClick: () => { onPick(text) },
+        }, text)),
+      )
     }
 
     /**
@@ -5164,7 +5426,7 @@ window.__ModuleLoader__.load({
      */
     function renderPreview({
       preview, t, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
-      saveState, editBodyRef, editGutterRef, onEditInput,
+      saveState, editBodyRef, editGutterRef, onEditInput, blockToggles, onToggleBlock,
     }) {
       if (preview === null) {
         return h('div', { className: 'dshgc-preview-empty' }, t('preview.hint'))
@@ -5347,6 +5609,13 @@ window.__ModuleLoader__.load({
                 ref: rightPaneRef,
                 onScroll: event => syncPaneScroll('right', event),
               },
+                renderHunkRail({
+                  blocks: preview.blocks,
+                  rowBlocks: changeBlocks(rows),
+                  off: blockToggles === null || blockToggles === undefined ? undefined : blockToggles.get(preview.path),
+                  onToggle: onToggleBlock,
+                  t, path: preview.path,
+                }),
                 editWrap(rows),
               )
               : h('div', { className: 'dshgc-pane-scroll' },
@@ -5445,6 +5714,66 @@ window.__ModuleLoader__.load({
         else blocks.push({ start: index, end: index })
       })
       return blocks
+    }
+
+    /**
+     * The `hunks` field one commit carries, or an empty array for a whole-file
+     * commit. Only the file whose diff is open can be cut by block: every
+     * other selection goes in entire, which is what unticked means there.
+     * @param {object | null} preview - the open preview.
+     * @param {Map<string, Set<number>>} excludedHunks - ticked-out block ids.
+     * @param {Array<object>} selectedFiles - paths the commit covers.
+     * @returns {Array<{ path: string, ids: Array<number> }>} payload rows.
+     */
+    function hunksPayloadOf(preview, excludedHunks, selectedFiles) {
+      if (preview === null || preview === undefined) return []
+      const blocks = Array.isArray(preview.blocks) ? preview.blocks : []
+      const live = blocks.filter(block => block.selectable === true)
+      if (live.length < 2) return []
+      if (!selectedFiles.some(file => file.path === preview.path)) return []
+      const off = excludedHunks instanceof Map ? excludedHunks.get(preview.path) : undefined
+      if (off === undefined || off.size === 0) return []
+      const ids = live.filter(block => !off.has(block.id)).map(block => block.id)
+      if (ids.length === 0) return [{ path: preview.path, ids: [] }]
+      return ids.length === live.length ? [] : [{ path: preview.path, ids }]
+    }
+
+    /**
+     * One checkbox per change block of a file, floating at the block's first
+     * row so a partial commit is ticked in the diff itself. The rail sits in
+     * the working-tree pane and follows its scroll the way the bridge does.
+     * @param {object} args - render inputs.
+     * @param {Array<object> | undefined} args.blocks - Host `-U0` hunks for this file.
+     * @param {Array<{ start: number, end: number }>} args.rowBlocks - UI row runs.
+     * @param {Set<number> | undefined} args.off - block ids ticked out of the commit.
+     * @param {function(string, number): void} args.onToggle - flip one block.
+     * @param {function(string): string} args.t - translate.
+     * @param {string} args.path - the file these blocks belong to.
+     * @returns {React.ReactNode} the rail, or null when there is nothing to choose.
+     */
+    function renderHunkRail({ blocks, rowBlocks, off, onToggle, t, path }) {
+      if (!Array.isArray(blocks) || blocks.length < 2) return null
+      if (typeof onToggle !== 'function') return null
+      // The Host counts hunks and the pane counts row runs; a partial commit
+      // must not guess when the two disagree, so the rail hides instead.
+      if (blocks.length !== rowBlocks.length) return null
+      const skipped = off instanceof Set ? off : new Set()
+      return h('div', { className: 'dshgc-hunkrail', 'aria-label': path },
+        blocks.map((block, index) => {
+          if (block.selectable !== true) return null
+          const run = rowBlocks[index]
+          return h('input', {
+            key: block.id,
+            type: 'checkbox',
+            className: 'dshgc-hunk-box',
+            checked: !skipped.has(block.id),
+            style: { top: `${run.start * 18 + 1}px` },
+            title: skipped.has(block.id) ? t('hunk.off') : t('hunk.on'),
+            'data-tip': skipped.has(block.id) ? t('hunk.off') : t('hunk.on'),
+            onChange: () => { onToggle(path, block.id) },
+          })
+        }),
+      )
     }
 
     /**
@@ -5663,6 +5992,14 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M2.8 8a5.2 5.2 0 1 0 1.55-3.7', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
         h('path', { d: 'M2.5 2.6v3.1h3.1', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
         h('path', { d: 'M8 5.2V8l2 1.4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+      ])
+    }
+
+    /** Sparkle glyph, the AI draft button. */
+    function SparkleIcon() {
+      return icon([
+        h('path', { d: 'M8 2.4 9.3 6l3.6 1.3-3.6 1.3L8 12.2 6.7 8.6 3.1 7.3l3.6-1.3z', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round' }),
+        h('path', { d: 'M12.7 11.1l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5z', fill: 'currentColor', stroke: 'none' }),
       ])
     }
 
@@ -6488,6 +6825,9 @@ window.__ModuleLoader__.load({
     function apply(ctx) {
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-git-commit: dictionaries')
       const t = ctx.locale.bind(NS)
+      // The generate call has to name the panel's language to the model, and
+      // the locale service is the one place that answer lives.
+      localeRef = ctx.locale
 
       ctx.inject(['sessions'], (injected) => {
         const sessions = injected.get('sessions')
@@ -6982,6 +7322,13 @@ window.__ModuleLoader__.load({
 .dshgc-line-void{background:var(--dsw-alias-bg-layer-1)}
 .dshgc-line-hunk{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-tertiary)}
 .dshgc-line-meta{color:var(--dsw-alias-label-tertiary)}
+/* Block ticks float over the working-tree pane at their block's first row and
+   scroll with it, the same way the bridge connector follows the panes. */
+/* The box sits in the empty left of the line-number gutter, where a preview
+   file never has more than four digits to show. */
+.dshgc-hunkrail{position:absolute;left:2px;top:var(--dshgc-head-h);bottom:0;width:16px;height:0;transform:translateY(calc(-1 * var(--dshgc-scroll-y,0px)));z-index:3;pointer-events:none}
+.dshgc-hunk-box{position:absolute;left:0;width:14px;height:14px;margin:0;padding:0;pointer-events:auto;cursor:pointer;accent-color:var(--dsw-alias-brand-primary)}
+.dshgc-hunk-box:hover{transform:scale(1.18)}
 .dshgc-splitter{position:relative;flex:none;width:8px;overflow:hidden;cursor:col-resize;background:var(--dsw-alias-border-l1);transition:background .12s ease}
 .dshgc-splitter:hover{background:var(--dsw-alias-brand-primary)}
 .dshgc-bridge{position:absolute;left:0;right:0;top:var(--dshgc-head-h);height:0;transform:translateY(calc(-1 * var(--dshgc-scroll-y,0px)))}
@@ -7006,11 +7353,22 @@ window.__ModuleLoader__.load({
 .dshgc-commit-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .dshgc-check{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer}
 .dshgc-check input{width:13px;height:13px;margin:0;accent-color:var(--dsw-alias-brand-primary);cursor:pointer}
-.dshgc-commit-count{font-size:11px;color:var(--dsw-alias-label-tertiary)}
+.dshgc-commit-count{font-size:11px;color:var(--dsw-alias-label-tertiary);margin-right:auto}
 .dshgc-textarea{width:100%;box-sizing:border-box;resize:vertical;min-height:60px;max-height:180px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-family:inherit;font-size:13px;line-height:1.5}
 .dshgc-textarea:focus{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-1px}
 .dshgc-textarea::placeholder{color:var(--dsw-alias-label-tertiary)}
-.dshgc-commit-actions{display:flex;justify-content:flex-end}
+.dshgc-commit-actions{display:flex;justify-content:flex-end;gap:8px}
+.dshgc-ghost{height:30px;padding:0 12px;display:inline-flex;align-items:center;gap:6px;border:1px solid var(--dsw-alias-border-l2);border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary);font-size:13px;cursor:pointer}
+.dshgc-ghost:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.dshgc-ghost:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.dshgc-ghost:disabled{opacity:.45;cursor:default}
+/* While the model is still writing, the sparkle breathes so the button reads as busy. */
+.dshgc-generate-dot{display:inline-flex;animation:dshgc-pulse 1.1s ease-in-out infinite}
+@keyframes dshgc-pulse{50%{opacity:.35}}
+.dshgc-msg-wrap{position:relative;display:inline-flex}
+.dshgc-msg-menu{bottom:calc(100% + 6px);right:0;left:auto;max-height:280px}
+.dshgc-msg-history-item{max-width:260px;white-space:normal;line-height:1.4}
+.dshgc-msg-history-empty{padding:5px 10px;font-size:12px;color:var(--dsw-alias-label-tertiary)}
 .dshgc-primary{min-width:132px;height:30px;padding:0 14px;border:0;border-radius:7px;background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-foreground);font-size:13px;font-weight:500;cursor:pointer}
 .dshgc-primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover)}
 .dshgc-primary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}

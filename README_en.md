@@ -90,9 +90,12 @@ The panel in practice — the file list and the two-pane diff:
     nothing during the merge — the whole branch lands staged, and the panel commits it once with the
     message you write.
 17. An **amend last commit** checkbox sits above the message box: ticked, the commit replaces the last
-    one instead of adding to it. An empty message keeps the previous commit's own message, and a clean
-    working tree can still amend (to rewrite the message alone). If that commit was already pushed,
-    finish through the push dialog with force ticked.
+    one instead of adding to it, and only the checked files fold in. With nothing checked it rewrites
+    the last commit's message alone and leaves every unchecked change in the working tree (a clean
+    working tree can still amend); an empty message keeps the previous commit's own message. Anything
+    staged on the command line but not checked here still joins the amend, exactly as plain
+    `git commit --amend` would. If that commit was already pushed, finish through the push dialog with
+    force ticked.
 18. **Right-clicking a file row** opens the IDEA-shaped file menu: **copy file name**, **copy full
     path** (the absolute path on disk, ready to paste into a terminal), **rollback**, **delete**,
     **add to .gitignore** and **file history**. Which entries appear depends on the file's state:
@@ -103,6 +106,24 @@ The panel in practice — the file list and the two-pane diff:
     first. **File history** filters the log to that one path, so only commits touching the file are
     listed, and opens its diff in the newest of them. The menu closes on an outside click, Esc, or a
     project switch.
+19. Next to the message box there is a **history** button (a clock icon): the dropdown lists the
+    commit messages most recently used in this project, newest first, deduplicated, up to 20, and
+    clicking one fills it back into the box. History is stored in the browser per project, so like
+    the draft it never leaks across projects; a message is only recorded once its commit succeeds.
+20. Beside the message box there is also **AI generate commit message**: it reads the diff of the
+    currently checked files, hands it to the host's default model to write one Conventional Commits
+    subject, and drops the answer into the box, where you can still edit it. Clicking the button
+    again while it is generating aborts, leaving an existing message untouched. No usable model, a
+    model error, or a timeout each show a single reason line and manual typing stays available.
+21. Open a file's in-panel diff and, when the working tree has **two or more separated changes** in
+    that file, a column of checkboxes floats on the diff's right, one per change (one change block).
+    **Untick** a few and the commit lands only the ticked changes; the unticked ones stay in the
+    working tree for a later commit, while every other checked file still commits whole. The ticking
+    only works in the in-panel diff: renamed, conflicted, oversized/truncated and single-block files
+    are not offered a block split; and when **amend last commit** is ticked the block rail does not
+    appear (a partial commit only adds a commit, never folds into the last one). The whole process
+    only reads your repository and **never touches your real index or working tree**: a temporary
+    index stages just the ticked blocks, and the commit is written from it.
 
 The history view in practice — branch graph, log filters and a commit's diff:
 
@@ -186,7 +207,7 @@ never runs `git add -A` outside the selected paths.
 - Dragging either divider writes one CSS variable inside a single `requestAnimationFrame` callback
   and skips React re-rendering, so thousands of rows or diff lines follow the cursor without
   stuttering.
-- The HTTP surface is `POST /dsh-git-commit/api/<status|preview|diff|commit|discover|init|read|
+- The HTTP surface is `POST /dsh-git-commit/api/<status|preview|diff|commit|generate|discover|init|read|
   write|rollback|unstage|gitignore|config|branches|fetch|pull|push|checkout|branch|tag|merge|cherryPick|revert|reset|rebase|compare|log|show|
   tracking|stash|remotes|remote|cancel>` on DSH's own web server, JSON-only. Every request passes DSH's
   admission check first: the route registers with `auth: 'required'`, so the host's web service
@@ -225,8 +246,20 @@ never runs `git add -A` outside the selected paths.
   `git push <remote> --delete <branch>`, deleting the remote branch and its local tracking ref;
   when the remote branch is already gone, only the stale local tracking ref is removed and the call
   still succeeds. `commit` with `amend: true` runs
-  `git commit --amend`; an empty message keeps the last commit's message (`--no-edit`), and amending
-  a repository without commits fails with `nothing-to-amend`. `push` with `preview: true` only answers
+  `git commit --amend`; `paths` folds in only those files, an empty `paths` stages nothing and
+  rewrites the message alone, an empty message keeps the last commit's message (`--no-edit`), and
+  amending a repository without commits fails with `nothing-to-amend`.
+  `preview` also returns the file's change **blocks** as split by `git diff -U0` (a `blocks` list:
+  each block's line span and id), but only when the working tree holds more than one selectable
+  block for that file, otherwise `null`. `commit` with `hunks` (shaped `[{ path, ids }]`) does a
+  block-level partial commit: on a temporary index (a `GIT_INDEX_FILE` copy seeded by `read-tree
+  HEAD`) it pastes in just the ticked blocks with `git apply --cached --unidiff-zero`, adds the
+  remaining whole files as usual, then commits that temporary index with no pathspec, so the real
+  index and working tree are never touched. Block ids follow the preview's `-U0` order and the host
+  re-checks them before committing: a file edited in the meantime is refused with `stale-hunks`, an
+  empty `ids` with no whole file fails with `nothing-to-commit`, and `hunks` together with `amend`
+  fails with `hunks-amend` (a partial commit only adds a commit, it never folds into the last one).
+  `push` with `preview: true` only answers
   what the push dialog shows (branch, remotes, default target, pending commits, whether a plain push
   would be rejected) and touches nothing; the real push takes `force` (--force-with-lease) and
   `remote` (the first push to it also sets the upstream). `push` also takes `to` (any commit) and `branch` (the
