@@ -33,6 +33,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -240,6 +241,8 @@ async function handleRequest(req, res, settings, touchedBySession, ctx) {
       data = await rollbackOf(payload.cwd, payload.sessionId, payload.paths, settings, touchedBySession)
     } else if (method === 'unstage') {
       data = await unstageOf(payload.cwd, payload.sessionId, payload.paths, settings, touchedBySession)
+    } else if (method === 'resolve') {
+      data = await resolveOf(payload.cwd, payload.sessionId, payload, settings, touchedBySession)
     } else if (method === 'gitignore') {
       data = await gitignoreOf(payload.cwd, payload.sessionId, payload.path, settings, touchedBySession)
     } else if (method === 'branches') {
@@ -1882,7 +1885,13 @@ async function commitOf(cwd, sessionId, message, paths, settings, touchedBySessi
   } else {
     commitArgs.push('-F', '-', '--cleanup=whitespace')
   }
-  if (commitPaths.length > 0) commitArgs.push('--', ...commitPaths)
+  // Git refuses a partial commit while a merge is open ("cannot do a partial
+  // commit during a merge"), and a merge commit takes the whole index anyway.
+  // Only the selected paths are staged above, so unselected work still stays
+  // out; the pathspec is the one thing git will not accept here.
+  const gitDir = await runGit(root, ['rev-parse', '--absolute-git-dir'], undefined, settings)
+  const merging = gitDir.code === 0 && existsSync(join(gitDir.stdout.trim(), 'MERGE_HEAD'))
+  if (commitPaths.length > 0 && !merging) commitArgs.push('--', ...commitPaths)
   const commitResult = await runGit(
     root,
     commitArgs,
@@ -2341,6 +2350,59 @@ async function unstageOf(cwd, sessionId, paths, settings, touchedBySession) {
   }
   const status = await statusOf(root, sessionId, settings, touchedBySession)
   return { unstaged: targets, status }
+}
+
+/**
+ * Take one side of a conflicted file and stage the result, so the file stops
+ * being a conflict and can be committed. The side a merge deleted has no blob
+ * to check out; choosing that side resolves the conflict by staging the
+ * deletion instead.
+ * @param {unknown} cwd - project directory.
+ * @param {unknown} sessionId - Session identity for the fresh status.
+ * @param {object} payload - `path` and `side` ('ours' | 'theirs').
+ * @param {object} settings - normalized row configuration.
+ * @param {Map<string, Set<string>>} touchedBySession - session-touched paths.
+ * @returns {Promise<object>} the resolved path, the staged side and a fresh status.
+ */
+async function resolveOf(cwd, sessionId, payload, settings, touchedBySession) {
+  const root = await repoRoot(cwd, settings)
+  const side = payload?.side
+  if (side !== 'ours' && side !== 'theirs') {
+    throw new ApiError('bad-request', 'side must be "ours" or "theirs"')
+  }
+  const relativePath = safeRelative(root, payload?.path)
+  const statusResult = await runGit(root, ['status', '--porcelain=v2', '-z', '--untracked-files=all'], undefined, settings)
+  if (statusResult.code !== 0) {
+    throw new ApiError('git-failed', statusResult.stderr || 'git status failed', 500)
+  }
+  const entry = parseStatus(statusResult.stdout).files.find(file => file.path === relativePath)
+  // Only a path git itself marks as unmerged can be resolved this way; anything
+  // else already carries a resolution of its own.
+  if (entry === undefined || entry.kind !== 'conflict') {
+    throw new ApiError('not-conflicted', `"${relativePath}" is not in conflict`, 400)
+  }
+  const stages = await mustGit(root, ['ls-files', '--unmerged', '--', relativePath], undefined, settings, 'git-failed')
+  // Unmerged stages: 1 base, 2 ours, 3 theirs. A missing chosen stage means
+  // that side deleted the file, and removing it is that side's resolution.
+  const present = stages.stdout.split('\n').some(line => {
+    const fields = line.split('\t')[0]?.split(' ') ?? []
+    return fields[2] === String(side === 'ours' ? 2 : 3)
+  })
+  const args = present
+    ? ['checkout', side === 'ours' ? '--ours' : '--theirs', '--', relativePath]
+    : ['rm', '--force', '--', relativePath]
+  const result = await runGit(root, args, undefined, settings)
+  if (result.code !== 0) {
+    throw new ApiError('resolve-failed', result.stderr || 'git could not take that side', 500)
+  }
+  if (present) {
+    const staged = await runGit(root, ['add', '--', relativePath], undefined, settings)
+    if (staged.code !== 0) {
+      throw new ApiError('resolve-failed', staged.stderr || 'git add failed', 500)
+    }
+  }
+  const status = await statusOf(root, sessionId, settings, touchedBySession)
+  return { path: relativePath, side, removed: !present, status }
 }
 
 /** Characters a `.gitignore` line reads as syntax rather than as a name. */
@@ -3287,7 +3349,11 @@ async function mergeOf(cwd, sessionId, payload, settings, touchedBySession) {
     return syncOp(root, ['merge', '--abort'], undefined, settings, sessionId, touchedBySession, 'merge-failed')
   }
   if (payload?.action === 'continue') {
-    return syncOp(root, ['merge', '--no-edit', '--commit'], undefined, settings, sessionId, touchedBySession, 'merge-failed')
+    // `git merge --continue` asks an editor for the stored message, and
+    // `git merge --commit` refuses while MERGE_HEAD exists. A plain commit
+    // with `--no-edit` reuses MERGE_MSG, and finishes a resolution whether or
+    // not the chosen side left a diff.
+    return syncOp(root, ['commit', '--no-edit'], undefined, settings, sessionId, touchedBySession, 'merge-failed')
   }
   const args = ['merge', '--no-edit']
   if (payload?.squash === true) args.push('--squash')
@@ -3672,25 +3738,104 @@ async function trackingOf(cwd, sessionId, payload, settings, touchedBySession) {
   return syncOp(root, args, undefined, settings, sessionId, touchedBySession, 'tracking-failed')
 }
 
+/** Largest stash number the panel may name in one request. */
+const MAX_STASH_INDEX = 9999
+
 /**
- * Stash the working tree, or bring the newest stash back.
+ * Read one stash number from a request; the newest stash is the default.
+ * @param {unknown} value - caller-supplied index.
+ * @returns {number} a whole number from 0.
+ */
+function stashIndexOf(value) {
+  if (value === undefined || value === null || value === '') return 0
+  const index = typeof value === 'number' ? value : Number(value)
+  if (!Number.isInteger(index) || index < 0 || index > MAX_STASH_INDEX) {
+    throw new ApiError('bad-request', 'index must be a stash number from 0')
+  }
+  return index
+}
+
+/**
+ * List the repository's stashes, newest first. `git stash list` prints a
+ * reflog subject, so the branch and the message are split out of it; a stash
+ * made without a message reads as git's own `WIP on <branch>` sentence.
+ * @param {string} root - repository root.
+ * @param {object} settings - normalized row configuration.
+ * @returns {Promise<Array<object>>} one row per stash.
+ */
+async function stashListOf(root, settings) {
+  const result = await mustGit(
+    root,
+    ['stash', 'list', '--format=%gd%x1f%ci%x1f%gs%x1e'],
+    undefined, settings, 'stash-failed',
+  )
+  const stashes = []
+  for (const record of result.stdout.split('\x1e')) {
+    const line = record.replace(/^[\r\n]+|[\r\n]+$/g, '')
+    if (line === '') continue
+    const [ref = '', date = '', subject = ''] = line.split('\x1f')
+    const numbered = /^stash@\{(\d+)\}$/.exec(ref)
+    const subjectParts = /^(?:WIP on|On) ([^:]+): ([\s\S]*)$/.exec(subject)
+    stashes.push({
+      index: numbered === null ? stashes.length : Number(numbered[1]),
+      ref,
+      branch: subjectParts === null ? '' : subjectParts[1],
+      message: subjectParts === null ? subject : subjectParts[2],
+      date,
+    })
+  }
+  return stashes
+}
+
+/**
+ * One stash's patch, for the panel's read-only view.
+ * @param {string} root - repository root.
+ * @param {number} index - the stash number.
+ * @param {object} settings - normalized row configuration.
+ * @returns {Promise<object>} the ref, the patch text and whether it was cut off.
+ */
+async function stashShowOf(root, index, settings) {
+  const ref = `stash@{${index}}`
+  const verified = await runGit(root, ['rev-parse', '--verify', '--quiet', ref], undefined, settings)
+  if (verified.code !== 0) throw new ApiError('unknown-revision', `${ref} does not exist`, 404)
+  const result = await runGit(
+    root, ['stash', 'show', '--patch', '--no-color', '--no-ext-diff', ref],
+    { timeoutMs: GIT_TIMEOUT_MS }, settings,
+  )
+  if (result.code !== 0) throw new ApiError('stash-failed', result.stderr || 'git stash show failed', 500)
+  return { ref, diff: result.stdout, truncated: result.truncated }
+}
+
+/**
+ * Stash the working tree, list what is stashed, read one stash, or bring one
+ * back / drop one by number. The number is the one the panel's stash list shows.
  * @param {unknown} cwd - project directory.
  * @param {unknown} sessionId - Session identity.
- * @param {object} payload - `action` ('push' | 'pop' | 'apply' | 'drop') and `message`.
+ * @param {object} payload - `action` ('push' | 'list' | 'show' | 'pop' |
+ *   'apply' | 'drop'), `index` and `message`.
  * @param {object} settings - normalized row configuration.
  * @param {Map<string, Set<string>>} touchedBySession - session-touched paths.
- * @returns {Promise<object>} output plus a fresh status.
+ * @returns {Promise<object>} output, the named stash, and a fresh status.
  */
 async function stashOf(cwd, sessionId, payload, settings, touchedBySession) {
   const root = await repoRoot(cwd, settings)
-  const action = ['pop', 'apply', 'drop'].includes(payload?.action) ? payload.action : 'push'
+  const action = typeof payload?.action === 'string' && payload.action !== '' ? payload.action : 'push'
+  if (action === 'list') return { stashes: await stashListOf(root, settings) }
+  const index = stashIndexOf(payload?.index)
+  if (action === 'show') return await stashShowOf(root, index, settings)
+  if (action !== 'push' && action !== 'pop' && action !== 'apply' && action !== 'drop') {
+    throw new ApiError('bad-request', `unknown stash action "${action}"`)
+  }
   const args = action === 'push'
     ? ['stash', 'push', '--include-untracked', '-m',
       typeof payload?.message === 'string' && payload.message.trim() !== ''
-        ? payload.message.trim().slice(0, 200)
+        // The message becomes a one-line reflog subject, so a newline in it
+        // would tear the stash list apart.
+        ? payload.message.trim().replace(/[\r\n]+/g, ' ').slice(0, 200)
         : 'dsh-commit-plugin']
-    : ['stash', action]
-  return syncOp(root, args, { timeoutMs: 120_000 }, settings, sessionId, touchedBySession, 'stash-failed')
+    : ['stash', action, `stash@{${index}}`]
+  const result = await syncOp(root, args, { timeoutMs: 120_000 }, settings, sessionId, touchedBySession, 'stash-failed')
+  return { ...result, index }
 }
 
 /* ============================== remotes ============================== */

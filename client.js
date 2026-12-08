@@ -570,9 +570,14 @@ window.__ModuleLoader__.load({
       'file.delete': '删除',
       'file.ignore': '添加到 .gitignore',
       'file.history': '提交历史',
+      'file.acceptOurs': '采用我方版本',
+      'file.acceptTheirs': '采用对方版本',
       'file.copyFailed': '复制失败，请手动复制。',
       'notice.copiedName': '已复制文件名 {name}',
       'notice.copiedPath': '已复制路径 {path}',
+      'notice.resolvedOurs': '已采用我方版本并暂存：{path}',
+      'notice.resolvedTheirs': '已采用对方版本并暂存：{path}',
+      'error.resolve': '解决冲突失败：{message}',
       'section.changes': '更改',
       'section.unversioned': '未进行版本管理的文件',
       'commit.push': '提交并推送',
@@ -671,7 +676,7 @@ window.__ModuleLoader__.load({
       'sync.push': '推送（Push）',
       'sync.remotes': '管理远程…',
       'sync.stash': '暂存未提交改动',
-      'sync.stashPop': '恢复最近一次暂存',
+      'sync.stashPop': '恢复暂存…',
       'op.done': '{label}：已完成',
       'op.failed': '{label}失败：{message}',
       'op.running': '正在{label}…',
@@ -693,6 +698,25 @@ window.__ModuleLoader__.load({
       'op.close': '关闭',
       'op.cancel': '取消',
       'op.confirm': '确定',
+      'stash.title': '暂存列表',
+      'stash.loading': '正在读取暂存…',
+      'stash.empty': '还没有暂存。暂存未提交改动后会出现在这里。',
+      'stash.apply': '应用',
+      'stash.pop': '弹出',
+      'stash.drop': '删除',
+      'stash.view': '查看内容',
+      'stash.hide': '收起内容',
+      'stash.diffLoading': '正在读取这条暂存的内容…',
+      'stash.diffEmpty': '这条暂存没有可显示的改动。',
+      'stash.truncated': '内容过长，只显示了一部分。',
+      'verb.stashApply': '应用暂存',
+      'verb.stashDrop': '删除暂存',
+      'notice.stashApplied': '已应用 {ref}，这条暂存仍然保留',
+      'notice.stashPopped': '已弹出 {ref}',
+      'notice.stashDropped': '已删除 {ref}',
+      'error.stash': '暂存操作失败：{message}',
+      'confirm.stashDrop': '删除暂存 {ref}？',
+      'confirm.stashDropBody': '这条暂存会被永久丢弃，无法恢复。',
       'prompt.newBranch': '新建分支',
       'prompt.branchName': '分支名称',
       'prompt.branchFrom': '从 {ref} 创建',
@@ -901,9 +925,14 @@ window.__ModuleLoader__.load({
       'file.delete': 'Delete',
       'file.ignore': 'Add to .gitignore',
       'file.history': 'Show History',
+      'file.acceptOurs': 'Accept Yours',
+      'file.acceptTheirs': 'Accept Theirs',
       'file.copyFailed': 'Could not copy; copy it by hand.',
       'notice.copiedName': 'File name copied: {name}',
       'notice.copiedPath': 'File path copied: {path}',
+      'notice.resolvedOurs': 'Kept your version and staged {path}',
+      'notice.resolvedTheirs': 'Took their version and staged {path}',
+      'error.resolve': 'Could not resolve the conflict: {message}',
       'section.changes': 'Changes',
       'section.unversioned': 'Unversioned Files',
       'commit.push': 'Commit and Push',
@@ -1002,7 +1031,7 @@ window.__ModuleLoader__.load({
       'sync.push': 'Push',
       'sync.remotes': 'Remotes…',
       'sync.stash': 'Stash the uncommitted changes',
-      'sync.stashPop': 'Apply the newest stash',
+      'sync.stashPop': 'Unstash…',
       'op.done': '{label}: done',
       'op.failed': '{label} failed: {message}',
       'op.running': '{label}…',
@@ -1024,6 +1053,25 @@ window.__ModuleLoader__.load({
       'op.close': 'Close',
       'op.cancel': 'Cancel',
       'op.confirm': 'OK',
+      'stash.title': 'Stashes',
+      'stash.loading': 'Reading the stashes…',
+      'stash.empty': 'Nothing is stashed yet. Stashing the uncommitted changes puts an entry here.',
+      'stash.apply': 'Apply',
+      'stash.pop': 'Pop',
+      'stash.drop': 'Drop',
+      'stash.view': 'View contents',
+      'stash.hide': 'Hide contents',
+      'stash.diffLoading': 'Reading this stash…',
+      'stash.diffEmpty': 'This stash has no changes to show.',
+      'stash.truncated': 'The contents were too long; only a part is shown.',
+      'verb.stashApply': 'Apply stash',
+      'verb.stashDrop': 'Drop stash',
+      'notice.stashApplied': 'Applied {ref}; the stash is kept',
+      'notice.stashPopped': 'Popped {ref}',
+      'notice.stashDropped': 'Dropped {ref}',
+      'error.stash': 'The stash operation failed: {message}',
+      'confirm.stashDrop': 'Drop the stash {ref}?',
+      'confirm.stashDropBody': 'This stash is thrown away for good; it cannot be restored.',
       'prompt.newBranch': 'New Branch',
       'prompt.branchName': 'Branch name',
       'prompt.branchFrom': 'created from {ref}',
@@ -1492,7 +1540,7 @@ window.__ModuleLoader__.load({
      * Which entries one file row's context menu holds. IDEA's rule: an action
      * only appears when the file's own status can answer for it, so an
      * untracked file is deleted or ignored but never rolled back, and a
-     * conflicted file waits for git instead of the panel.
+     * conflicted file offers the two sides git can settle it with.
      * @param {object} file - status entry.
      * @param {function} t - translate this plugin's dictionary.
      * @returns {Array<Array<{ id: string, label: string, danger: boolean }>>} menu groups.
@@ -1506,7 +1554,12 @@ window.__ModuleLoader__.load({
       if (file.kind === 'untracked') {
         changes.push({ id: 'delete', label: t('file.delete'), danger: true })
         changes.push({ id: 'ignore', label: t('file.ignore'), danger: false })
-      } else if (file.kind !== 'conflict') {
+      } else if (file.kind === 'conflict') {
+        // git alone can settle a conflict; the panel offers both sides and
+        // stages whichever one the user picks.
+        changes.push({ id: 'acceptOurs', label: t('file.acceptOurs'), danger: false })
+        changes.push({ id: 'acceptTheirs', label: t('file.acceptTheirs'), danger: false })
+      } else {
         // A staged new file has nothing to discard but its own staging.
         changes.push({ id: 'rollback', label: t('file.rollback'), danger: true })
         if (file.kind === 'added') changes.push({ id: 'delete', label: t('file.delete'), danger: true })
@@ -3573,6 +3626,40 @@ window.__ModuleLoader__.load({
       }, [])
 
       /**
+       * Take one side of a conflicted file. The Host checks that side out and
+       * stages it, so the path leaves the conflict list ready to commit.
+       * @param {object} file - the status entry that asked.
+       * @param {'ours' | 'theirs'} side - the version to keep.
+       * @returns {Promise<void>} settles after the notice is set.
+       */
+      const resolveConflict = useCallback(async (file, side) => {
+        if (busyRef.current) return
+        busyRef.current = true
+        requestRef.current += 1
+        setBusy(true)
+        setNotice(null)
+        try {
+          const result = await api('resolve', { cwd, sessionId, path: file.path, side })
+          if (result.status !== null && result.status !== undefined) setData({ ...result.status, cwd })
+          if (selectedPath === file.path) {
+            window.clearTimeout(editTimerRef.current)
+            diffTokenRef.current += 1
+            setSelectedPath('')
+            setPreview(null)
+          }
+          setNotice({
+            kind: 'ok',
+            text: t(side === 'ours' ? 'notice.resolvedOurs' : 'notice.resolvedTheirs', { path: file.path }),
+          })
+        } catch (error) {
+          setNotice({ kind: 'error', text: t('error.resolve', { message: error instanceof Error ? error.message : String(error) }) })
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+        }
+      }, [cwd, selectedPath, sessionId, t])
+
+      /**
        * Write one path into the repository's own `.gitignore`, creating that
        * file when the project has none. The Host answers with a fresh status,
        * so the ignored file leaves the list without another round trip.
@@ -3615,7 +3702,8 @@ window.__ModuleLoader__.load({
       /**
        * Run one entry of the file menu, then take the menu away. The
        * destructive entries stop at a confirmation that says what it costs.
-       * @param {string} id - copyName | copyPath | rollback | delete | ignore | history.
+       * @param {string} id - copyName | copyPath | rollback | delete | ignore |
+       *   acceptOurs | acceptTheirs | history.
        * @returns {void}
        */
       const runFileMenuAction = useCallback((id) => {
@@ -3644,8 +3732,12 @@ window.__ModuleLoader__.load({
           void runGitignore(file.path)
           return
         }
+        if (id === 'acceptOurs' || id === 'acceptTheirs') {
+          void resolveConflict(file, id === 'acceptOurs' ? 'ours' : 'theirs')
+          return
+        }
         if (id === 'history') void openFileHistory(file)
-      }, [copyText, data, fileMenu, openFileHistory, runGitignore, t])
+      }, [copyText, data, fileMenu, openFileHistory, resolveConflict, runGitignore, t])
 
       /**
        * Run one entry of the commit menu, then take the menu away.
@@ -3719,6 +3811,154 @@ window.__ModuleLoader__.load({
             : { ...previous, loading: false, error: errorText(t, error) }))
         }
       }, [cwd, t])
+
+      /**
+       * Read the stash table into the open dialog. A failed read leaves the
+       * rows empty but keeps the reason, so the panel never claims "no stashes"
+       * on top of an error.
+       * @returns {Promise<void>} settles when the rows are in state.
+       */
+      const reloadStashes = useCallback(async () => {
+        try {
+          const answer = await api('stash', { cwd, action: 'list' })
+          setDialog(previous => (previous === null || previous.kind !== 'stash'
+            ? previous
+            : {
+              ...previous,
+              loading: false,
+              error: '',
+              rows: Array.isArray(answer.stashes) ? answer.stashes : [],
+            }))
+        } catch (error) {
+          setDialog(previous => (previous === null || previous.kind !== 'stash'
+            ? previous
+            : { ...previous, loading: false, error: errorText(t, error) }))
+        }
+      }, [cwd, t])
+
+      /**
+       * Open the stash list. This replaces the old "restore the newest stash"
+       * shortcut: a stash stack is useless if only its top is reachable.
+       * @returns {Promise<void>} settles when the list has arrived.
+       */
+      const openStashes = useCallback(async () => {
+        if (opBusy) return
+        setDialog({
+          kind: 'stash',
+          title: t('stash.title'),
+          loading: true,
+          error: '',
+          rows: [],
+          busy: '',
+          selected: null,
+          diff: '',
+          diffError: '',
+          diffLoading: false,
+          truncated: false,
+        })
+        await reloadStashes()
+      }, [opBusy, reloadStashes, t])
+
+      /**
+       * Apply, pop or drop one stash by number, then refresh the panel around
+       * the dialog. Popping and dropping remove the row the diff belongs to.
+       * @param {number} index - the stash number.
+       * @param {'apply' | 'pop' | 'drop'} action - what to do with it.
+       * @returns {Promise<boolean>} whether the operation succeeded.
+       */
+      const runStashAction = useCallback(async (index, action) => {
+        if (opBusy) return false
+        const ref = `stash@{${index}}`
+        setDialog(previous => (previous === null || previous.kind !== 'stash'
+          ? previous
+          : { ...previous, busy: action }))
+        setNotice(null)
+        try {
+          const result = await api('stash', { cwd, sessionId, action, index })
+          if (result.status !== null && result.status !== undefined) setData({ ...result.status, cwd })
+          setBranchData(null)
+          setDialog(previous => (previous === null || previous.kind !== 'stash'
+            ? previous
+            : {
+              ...previous,
+              busy: '',
+              selected: previous.selected === index && action !== 'apply' ? null : previous.selected,
+              diff: previous.selected === index && action !== 'apply' ? '' : previous.diff,
+              diffError: previous.selected === index && action !== 'apply' ? '' : previous.diffError,
+            }))
+          await reloadStashes()
+          setNotice({
+            kind: 'ok',
+            text: t(action === 'apply' ? 'notice.stashApplied' : action === 'pop' ? 'notice.stashPopped' : 'notice.stashDropped', { ref }),
+          })
+          return true
+        } catch (error) {
+          setDialog(previous => (previous === null || previous.kind !== 'stash'
+            ? previous
+            : { ...previous, busy: '' }))
+          setNotice({ kind: 'error', text: t('error.stash', { message: errorText(t, error) }) })
+          return false
+        }
+      }, [cwd, opBusy, reloadStashes, sessionId, t])
+
+      /**
+       * Drop one stash after the confirmation the dialog cannot skip.
+       * @param {number} index - the stash number.
+       * @returns {Promise<void>} settles when the list is shown again.
+       */
+      const dropStash = useCallback(async (index) => {
+        const done = await runStashAction(index, 'drop')
+        if (done) await openStashes()
+      }, [openStashes, runStashAction])
+
+      /**
+       * Ask before dropping: a stash is the only copy of that work.
+       * @param {object} row - the stash row that asked.
+       * @returns {void}
+       */
+      const confirmStashDrop = useCallback((row) => {
+        setDialog({
+          kind: 'confirm',
+          title: t('confirm.stashDrop', { ref: row.ref }),
+          body: t('confirm.stashDropBody'),
+          confirm: t('stash.drop'),
+          danger: true,
+          run: () => { void dropStash(row.index) },
+        })
+      }, [dropStash, t])
+
+      /**
+       * Show one stash's patch under its row, or fold it away again.
+       * @param {number} index - the stash number.
+       * @returns {Promise<void>} settles when the patch has arrived.
+       */
+      const viewStash = useCallback(async (index) => {
+        if (dialog === null || dialog.kind !== 'stash') return
+        if (dialog.selected === index) {
+          setDialog(previous => (previous === null || previous.kind !== 'stash'
+            ? previous
+            : { ...previous, selected: null, diff: '', diffError: '', truncated: false }))
+          return
+        }
+        setDialog(previous => (previous === null || previous.kind !== 'stash'
+          ? previous
+          : { ...previous, selected: index, diff: '', diffError: '', diffLoading: true, truncated: false }))
+        try {
+          const answer = await api('stash', { cwd, action: 'show', index })
+          setDialog(previous => (previous === null || previous.kind !== 'stash' || previous.selected !== index
+            ? previous
+            : {
+              ...previous,
+              diffLoading: false,
+              diff: typeof answer.diff === 'string' ? answer.diff : '',
+              truncated: answer.truncated === true,
+            }))
+        } catch (error) {
+          setDialog(previous => (previous === null || previous.kind !== 'stash' || previous.selected !== index
+            ? previous
+            : { ...previous, diffLoading: false, diffError: errorText(t, error) }))
+        }
+      }, [cwd, dialog, t])
 
       /**
        * Ask for the account one remote needs. The token is typed into a masked
@@ -3857,7 +4097,9 @@ window.__ModuleLoader__.load({
             void runOp('stash', { action: 'push' }, label, true)
             break
           case 'stashPop':
-            void runOp('stash', { action: 'pop' }, label, true)
+            // The list, not just its top: the dialog offers apply, pop, drop
+            // and a look at the contents of any entry.
+            void openStashes()
             break
           case 'checkout':
             void runOp('checkout', { rev: name, smart: true }, label, true)
@@ -4011,7 +4253,7 @@ window.__ModuleLoader__.load({
           default:
             break
         }
-      }, [branchData, deleteBranch, openCompare, openPushDialog, openRemotes, prefs, runOp, setBranchExpanded, setBranchOpen, t])
+      }, [branchData, deleteBranch, openCompare, openPushDialog, openRemotes, openStashes, prefs, runOp, setBranchExpanded, setBranchOpen, t])
 
       /**
        * Edit one field of the open dialog.
@@ -4628,6 +4870,9 @@ window.__ModuleLoader__.load({
           onRow: editRemoteRow,
           onCredential: openCredential,
           onPushTarget: refreshPushPreview,
+          onStashAction: (index, action) => { void runStashAction(index, action) },
+          onStashDrop: row => { confirmStashDrop(row) },
+          onStashView: index => { void viewStash(index) },
           onSubmit: submitDialog,
           onCancel: () => { setDialog(null) },
         }),
@@ -6550,7 +6795,7 @@ window.__ModuleLoader__.load({
      * @returns {object | null} the modal, or nothing while no dialog is open.
      */
     function renderBranchDialog(view) {
-      const { t, dialog, busy, onField, onRow, onCredential, onPushTarget, onSubmit, onCancel } = view
+      const { t, dialog, busy, onField, onRow, onCredential, onPushTarget, onStashAction, onStashDrop, onStashView, onSubmit, onCancel } = view
       if (dialog === null || dialog === undefined) return null
       const title = dialog.title ?? ''
       if (dialog.kind === 'remotes') {
@@ -6621,6 +6866,64 @@ window.__ModuleLoader__.load({
                   onClick: onSubmit,
                 }, busy ? t('remote.saving') : t('op.confirm')),
               ),
+            ),
+          ),
+        )
+      }
+      if (dialog.kind === 'stash') {
+        const rows = Array.isArray(dialog.rows) ? dialog.rows : []
+        const busyAction = typeof dialog.busy === 'string' ? dialog.busy : ''
+        return h('div', { className: 'dshgc-modal-mask', role: 'dialog', 'aria-modal': true, 'aria-label': t('stash.title'), onClick: onCancel },
+          h('div', { className: 'dshgc-modal dshgc-modal-wide', onClick: event => event.stopPropagation() },
+            h('div', { className: 'dshgc-modal-title' }, t('stash.title')),
+            dialog.loading === true ? h('div', { className: 'dshgc-branch-note' }, t('stash.loading')) : null,
+            dialog.error ? h('div', { className: 'dshgc-banner dshgc-banner-error' }, dialog.error) : null,
+            // An empty list under a failed read would claim there are no
+            // stashes, so the note waits for a successful empty answer.
+            rows.length === 0 && dialog.loading !== true && !dialog.error
+              ? h('div', { className: 'dshgc-branch-note' }, t('stash.empty'))
+              : null,
+            rows.length === 0 ? null : h('div', { className: 'dshgc-stash-list' }, ...rows.map((row) => {
+              const expanded = dialog.selected === row.index
+              const meta = [row.branch, row.date].filter(part => typeof part === 'string' && part !== '').join(' · ')
+              const ref = typeof row.ref === 'string' && row.ref !== '' ? row.ref : `stash@{${row.index}}`
+              return h('div', { key: ref, className: 'dshgc-stash-row' },
+                h('div', { className: 'dshgc-stash-line' },
+                  h('span', { className: 'dshgc-stash-ref' }, ref),
+                  h('span', { className: 'dshgc-stash-message', title: row.message ?? '' },
+                    typeof row.message === 'string' && row.message !== '' ? row.message : ref),
+                  meta === '' ? null : h('span', { className: 'dshgc-stash-meta' }, meta),
+                ),
+                h('div', { className: 'dshgc-stash-ops' },
+                  h('button', {
+                    type: 'button', className: 'dshgc-stash-op', disabled: busy === true || busyAction !== '',
+                    onClick: () => { onStashAction(row.index, 'apply') },
+                  }, t('stash.apply')),
+                  h('button', {
+                    type: 'button', className: 'dshgc-stash-op', disabled: busy === true || busyAction !== '',
+                    onClick: () => { onStashAction(row.index, 'pop') },
+                  }, t('stash.pop')),
+                  h('button', {
+                    type: 'button', className: 'dshgc-stash-op', disabled: busy === true || busyAction !== '',
+                    onClick: () => { onStashView(row.index) },
+                  }, expanded ? t('stash.hide') : t('stash.view')),
+                  h('button', {
+                    type: 'button', className: 'dshgc-stash-op dshgc-stash-op-danger', disabled: busy === true || busyAction !== '',
+                    onClick: () => { onStashDrop(row) },
+                  }, t('stash.drop')),
+                ),
+                expanded ? h('div', { className: 'dshgc-stash-diff-wrap' },
+                  dialog.diffLoading === true
+                    ? h('div', { className: 'dshgc-branch-note' }, t('stash.diffLoading'))
+                    : dialog.diffError
+                      ? h('div', { className: 'dshgc-banner dshgc-banner-error' }, dialog.diffError)
+                      : h('pre', { className: 'dshgc-stash-diff' }, String(dialog.diff ?? '').trim() === '' ? t('stash.diffEmpty') : dialog.diff),
+                  dialog.truncated === true ? h('div', { className: 'dshgc-branch-note' }, t('stash.truncated')) : null,
+                ) : null,
+              )
+            })),
+            h('div', { className: 'dshgc-modal-actions' },
+              h('button', { type: 'button', className: 'dshgc-secondary', onClick: onCancel }, t('op.close')),
             ),
           ),
         )
@@ -7336,6 +7639,20 @@ window.__ModuleLoader__.load({
 .dshgc-compare-commits,.dshgc-compare-files{display:flex;flex-direction:column;gap:2px;max-height:170px;overflow:auto;padding-top:6px;border-top:1px solid var(--dsw-alias-border-l1)}
 .dshgc-compare-commit,.dshgc-compare-file{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px}
 .dshgc-compare-hash{flex:none;font-family:var(--dsh-font-family-mono,ui-monospace,SFMono-Regular,Menlo,monospace);color:var(--dsw-alias-brand-primary)}
+/* The stash list: one row per stash, its actions, and the patch it unfolds. */
+.dshgc-stash-list{display:flex;flex-direction:column;gap:6px;max-height:min(420px,60vh);overflow:auto;padding-top:6px;border-top:1px solid var(--dsw-alias-border-l1)}
+.dshgc-stash-row{display:flex;flex-direction:column;gap:4px;padding:6px 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1)}
+.dshgc-stash-line{display:flex;align-items:baseline;gap:8px;min-width:0;font-size:12px}
+.dshgc-stash-ref{flex:none;font-family:var(--dsh-font-family-mono,ui-monospace,SFMono-Regular,Menlo,monospace);color:var(--dsw-alias-brand-primary)}
+.dshgc-stash-message{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary)}
+.dshgc-stash-meta{flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}
+.dshgc-stash-ops{display:flex;flex-wrap:wrap;gap:4px}
+.dshgc-stash-op{padding:3px 9px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;cursor:pointer}
+.dshgc-stash-op:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.dshgc-stash-op:disabled{opacity:.45;cursor:default}
+.dshgc-stash-op-danger{color:var(--dsw-alias-state-error-primary)}
+.dshgc-stash-diff-wrap{min-width:0}
+.dshgc-stash-diff{margin:0;max-height:240px;overflow:auto;padding:8px;border-radius:6px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-family:var(--dsh-font-family-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:11px;line-height:1.5;white-space:pre;tab-size:4}
 /* History view: commit rows, the commit detail, and the way back from a file diff. */
 .dshgc-history-row{cursor:pointer;height:26px;box-sizing:border-box}
 .dshgc-graph{flex:none;display:block}

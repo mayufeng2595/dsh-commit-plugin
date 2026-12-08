@@ -276,7 +276,8 @@ assert.deepEqual(fileMenuLabels(fileMenuView(files[1])),
 assert.deepEqual(fileMenuLabels(fileMenuView(stagedNew)),
   ['file.copyName', 'file.copyPath', 'file.rollback', 'file.delete', 'file.history'], 'a staged new file offers both ways out')
 assert.deepEqual(fileMenuLabels(fileMenuView(conflicted)),
-  ['file.copyName', 'file.copyPath', 'file.history'], 'a conflicted file waits for git, not for the panel')
+  ['file.copyName', 'file.copyPath', 'file.acceptOurs', 'file.acceptTheirs', 'file.history'],
+  'a conflicted file offers both sides and its history')
 // Copy first, then the file's own fate, then the history: three groups.
 assert.equal(elements(fileMenuOf(fileMenuView(stagedNew)), 'div')
   .filter(node => node.props.className === 'dshgc-commit-menu-sep').length, 2)
@@ -1007,6 +1008,62 @@ assert.equal(elements(emptyTagName, 'button').find(node => node.props.className 
   'a tag needs a name before it can be created')
 
 assert.equal(ui.renderBranchDialog({ t, dialog: null, busy: false, onField: () => {}, onRow: () => {}, onSubmit: () => {}, onCancel: () => {} }), null)
+
+// ---- stash dialog: every entry, its actions, and one unfolded patch ----
+const stashCalls = []
+const stashTable = [
+  { index: 0, ref: 'stash@{0}', branch: 'main', message: 'second stash', date: '2026-12-08 10:00:00 +0800' },
+  { index: 1, ref: 'stash@{1}', branch: 'feature', message: 'first stash', date: '2026-12-08 09:00:00 +0800' },
+]
+const stashDialog = ui.renderBranchDialog({
+  t,
+  busy: false,
+  dialog: {
+    kind: 'stash', title: 'stash.title', loading: false, error: '', rows: stashTable,
+    busy: '', selected: 0, diff: 'diff --git a/a.txt b/a.txt', diffError: '', diffLoading: false, truncated: false,
+  },
+  onStashAction: (index, action) => { stashCalls.push([index, action]) },
+  onStashDrop: row => { stashCalls.push(['drop', row.index]) },
+  onStashView: index => { stashCalls.push(['view', index]) },
+  onField: () => {}, onRow: () => {}, onSubmit: () => {}, onCancel: () => {},
+})
+const stashRows = elements(stashDialog, 'div').filter(node => node.props.className === 'dshgc-stash-row')
+assert.equal(stashRows.length, 2, 'one row per stash')
+// The unfolded row says how to fold it away; the closed one says how to open it.
+assert.deepEqual(elements(stashRows[0], 'button').map(node => node.children[0]),
+  ['stash.apply', 'stash.pop', 'stash.hide', 'stash.drop'], 'the selected stash offers to hide its contents')
+elements(stashRows[1], 'button')[0].props.onClick()
+assert.deepEqual(stashCalls.at(-1), [1, 'apply'], 'apply names the stash it works on')
+elements(stashRows[1], 'button')[2].props.onClick()
+assert.deepEqual(stashCalls.at(-1), ['view', 1], 'view asks for that stash')
+elements(stashRows[1], 'button')[3].props.onClick()
+assert.deepEqual(stashCalls.at(-1), ['drop', 1], 'drop goes through the confirm-first handler')
+const stashPatch = elements(stashDialog, 'pre').find(node => node.props.className === 'dshgc-stash-diff')
+assert.match(stashPatch.children[0], /diff --git/, 'the selected stash shows its patch')
+// A read in flight disables every action rather than letting them race.
+const busyStash = ui.renderBranchDialog({
+  t,
+  busy: false,
+  dialog: { kind: 'stash', title: 'stash.title', loading: false, error: '', rows: stashTable, busy: 'pop', selected: null, diff: '', diffError: '', diffLoading: false, truncated: false },
+  onStashAction: () => {}, onStashDrop: () => {}, onStashView: () => {},
+  onField: () => {}, onRow: () => {}, onSubmit: () => {}, onCancel: () => {},
+})
+const busyButtons = elements(busyStash, 'button').filter(node => String(node.props.className).includes('dshgc-stash-op'))
+assert.ok(busyButtons.length === 8 && busyButtons.every(node => node.props.disabled === true), 'a running stash action locks the rows')
+// An empty table says so; a failed read shows the reason instead.
+const emptyStash = ui.renderBranchDialog({
+  t, busy: false, dialog: { kind: 'stash', title: 'stash.title', loading: false, error: '', rows: [], busy: '', selected: null, diff: '', diffError: '', diffLoading: false, truncated: false },
+  onStashAction: () => {}, onStashDrop: () => {}, onStashView: () => {},
+  onField: () => {}, onRow: () => {}, onSubmit: () => {}, onCancel: () => {},
+})
+assert.ok(elements(emptyStash, 'div').some(node => node.children[0] === 'stash.empty'), 'an empty stack explains itself')
+const brokenStash = ui.renderBranchDialog({
+  t, busy: false, dialog: { kind: 'stash', title: 'stash.title', loading: false, error: 'boom', rows: [], busy: '', selected: null, diff: '', diffError: '', diffLoading: false, truncated: false },
+  onStashAction: () => {}, onStashDrop: () => {}, onStashView: () => {},
+  onField: () => {}, onRow: () => {}, onSubmit: () => {}, onCancel: () => {},
+})
+assert.ok(elements(brokenStash, 'div').some(node => node.props.className === 'dshgc-banner dshgc-banner-error'), 'a failed read shows why')
+assert.equal(elements(brokenStash, 'div').some(node => node.children[0] === 'stash.empty'), false, 'and never claims the stack is empty')
 
 // ---- push dialog: preview list, remote picker, force switch ----
 const pushCalls = []

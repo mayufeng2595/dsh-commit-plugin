@@ -254,6 +254,74 @@ assert.equal(conflictCommit.status, 400)
 const conflictError = (await conflictCommit.json()).error
 console.log('conflict commit ->', conflictError)
 assert.equal(conflictError.code, 'unresolved-conflict')
+
+// ---- resolve: one side is checked out and staged, then the merge commits ----
+const resolveFails = async (payload, code) => {
+  const response = await fetch(`${origin}/dsh-git-commit/api/resolve`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  const body = await response.json()
+  assert.equal(response.status, 400, JSON.stringify(body))
+  assert.equal(body.ok, false)
+  assert.equal(body.error.code, code)
+}
+await resolveFails({ cwd: dir3, path: 'c.txt', side: 'mine' }, 'bad-request')
+await resolveFails({ cwd: dir3, path: 'nope.txt', side: 'ours' }, 'not-conflicted')
+await resolveFails({ cwd: dir3, path: '../escape.txt', side: 'ours' }, 'bad-path')
+const resolvedOurs = await call('resolve', { cwd: dir3, path: 'c.txt', side: 'ours' })
+assert.equal(resolvedOurs.side, 'ours')
+assert.equal(resolvedOurs.removed, false)
+assert.ok(!resolvedOurs.status.files.some(file => file.kind === 'conflict'))
+assert.equal(await readFile(join(dir3, 'c.txt'), 'utf8'), 'main\n')
+// Keeping ours leaves the file identical to HEAD, so nothing is left to
+// commit; the open merge is finished the way the banner does it.
+assert.equal(resolvedOurs.status.repo.state, 'merge')
+const finishedMerge = await call('merge', { cwd: dir3, action: 'continue' })
+assert.equal(finishedMerge.status.files.length, 0)
+assert.equal(git3(['log', '-1', '--pretty=%P']).trim().split(' ').length, 2, 'the resolution became a merge commit')
+
+// The other side: a fresh conflict on its own file, this time taking theirs.
+await writeFile(join(dir3, 'd.txt'), 'base d\n')
+git3(['add', '-A'])
+git3(['commit', '-qm', 'base d'])
+git3(['checkout', '-qb', 'side2'])
+await writeFile(join(dir3, 'd.txt'), 'side d\n')
+git3(['commit', '-qam', 'side d'])
+git3(['checkout', '-q', 'main'])
+await writeFile(join(dir3, 'd.txt'), 'main d\n')
+git3(['commit', '-qam', 'main d'])
+try { git3(['merge', 'side2']) } catch { /* expected conflict */ }
+const resolvedTheirs = await call('resolve', { cwd: dir3, path: 'd.txt', side: 'theirs' })
+assert.equal(await readFile(join(dir3, 'd.txt'), 'utf8'), 'side d\n')
+const theirsEntry = resolvedTheirs.status.files.find(file => file.path === 'd.txt')
+assert.equal(theirsEntry.kind, 'modified')
+assert.equal(theirsEntry.index, 'M')
+// A partial commit is not allowed while a merge is open, so the panel drops the
+// pathspec there and lets git write the merge commit.
+assert.equal((await call('commit', { cwd: dir3, message: 'take theirs', paths: ['d.txt'] })).status.files.length, 0)
+assert.equal(git3(['log', '-1', '--pretty=%P']).trim().split(' ').length, 2)
+
+// A side that deleted the file has no blob to check out: taking that side
+// stages the deletion instead.
+await writeFile(join(dir3, 'e.txt'), 'base e\n')
+git3(['add', '-A'])
+git3(['commit', '-qm', 'base e'])
+git3(['checkout', '-qb', 'side3'])
+await writeFile(join(dir3, 'e.txt'), 'side e\n')
+git3(['commit', '-qam', 'side e'])
+git3(['checkout', '-q', 'main'])
+git3(['rm', '-q', 'e.txt'])
+git3(['commit', '-qm', 'drop e'])
+try { git3(['merge', 'side3']) } catch { /* expected conflict */ }
+const resolvedDeletion = await call('resolve', { cwd: dir3, path: 'e.txt', side: 'ours' })
+assert.equal(resolvedDeletion.removed, true)
+assert.equal(await readFile(join(dir3, 'e.txt'), 'utf8').catch(() => null), null, 'the side that deleted it really removed it')
+assert.ok(!resolvedDeletion.status.files.some(file => file.kind === 'conflict'))
+assert.equal((await call('merge', { cwd: dir3, action: 'continue' })).status.files.length, 0)
+assert.equal(git3(['ls-files', 'e.txt']).trim(), '', 'the deletion is in the merge commit')
+
 await rm(dir3, { recursive: true, force: true })
 console.log('SMOKE3 OK')
 
@@ -532,6 +600,35 @@ console.log('SMOKE6 OK')
   assert.equal(refused.code, 'local-changes')
   assert.equal(refused.status, 409)
   await api3('rollback', { cwd: work, paths: ['a.txt'] })
+
+  // The stash list names every entry, and one number picks which to restore.
+  await writeFile(join(work, 'a.txt'), 'stash one\n')
+  await api3('stash', { cwd: work, action: 'push', message: 'first stash' })
+  await writeFile(join(work, 'a.txt'), 'stash two\n')
+  await api3('stash', { cwd: work, action: 'push', message: 'second stash' })
+  const stashList = await api3('stash', { cwd: work, action: 'list' })
+  assert.deepEqual(stashList.stashes.map(row => row.index), [0, 1])
+  assert.deepEqual(stashList.stashes.map(row => row.message), ['second stash', 'first stash'])
+  assert.equal(stashList.stashes[0].ref, 'stash@{0}')
+  assert.equal(stashList.stashes[0].branch, 'main')
+  assert.ok(stashList.stashes[0].date !== '')
+  const stashPatch = await api3('stash', { cwd: work, action: 'show', index: 0 })
+  assert.equal(stashPatch.ref, 'stash@{0}')
+  assert.match(stashPatch.diff, /\+stash two/)
+  // Applying the older one by number keeps both; popping it removes that one.
+  assert.equal((await api3('stash', { cwd: work, action: 'apply', index: 1 })).index, 1)
+  assert.match(await readFile(join(work, 'a.txt'), 'utf8'), /stash one/)
+  assert.equal((await api3('branches', { cwd: work })).stash, 2, 'apply keeps the stash')
+  await api3('rollback', { cwd: work, paths: ['a.txt'] })
+  assert.equal((await api3('stash', { cwd: work, action: 'pop', index: 1 })).index, 1)
+  assert.match(await readFile(join(work, 'a.txt'), 'utf8'), /stash one/)
+  assert.equal((await api3('branches', { cwd: work })).stash, 1, 'pop removes that entry')
+  await api3('rollback', { cwd: work, paths: ['a.txt'] })
+  assert.equal((await api3('stash', { cwd: work, action: 'drop', index: 0 })).index, 0)
+  assert.equal((await api3('branches', { cwd: work })).stash, 0)
+  assert.equal((await fails3('stash', { cwd: work, action: 'show', index: 4 })).code, 'unknown-revision')
+  assert.equal((await fails3('stash', { cwd: work, action: 'pop', index: -1 })).code, 'bad-request')
+  assert.equal((await fails3('stash', { cwd: work, action: 'yank' })).code, 'bad-request')
   assert.equal((await api3('checkout', { cwd: work, rev: 'feature' })).status.repo.branch, 'feature')
 
   // Compare reads one branch against the working HEAD.

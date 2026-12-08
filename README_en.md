@@ -65,9 +65,14 @@ The panel in practice — the file list and the two-pane diff:
     read the dialog does not claim success but opens a username + access token form, and the token goes
     to git's own credential helper.
 12. When a merge, rebase, cherry-pick or revert stops on conflicts, the panel says so in a banner
-    under the toolbar and offers **继续** / **中止**. Resolving means editing the conflicted files here
-    and committing them like any other change; abandoning a squash merge hands the squashed changes
-    back to the working tree instead of dropping them.
+    under the toolbar and offers **继续** / **中止**. A conflicted file's context menu also offers
+    **Accept Yours** and **Accept Theirs**: the picked side is checked out whole and staged, and the
+    file leaves the conflict list as an ordinary change; when that side deleted the file, accepting
+    it stages the deletion. You can still edit the conflict markers by hand and commit as before —
+    an unresolved conflict is still refused. Once a merge's conflicts are settled the commit is
+    written as a merge commit; if accepting yours leaves the file identical to `HEAD` there is
+    nothing to tick, so finish with the banner's **继续**. Abandoning a squash merge hands the
+    squashed changes back to the working tree instead of dropping them.
 13. The clock icon at the right end of the header opens the **commit history**: the left column lists commits (200 by default, **load more** appends 100 at a time) with a branch graph (lanes, dots, merge/fork connectors); clicking a commit shows its message, body and changed files (its header timestamp runs to the second, while the list rows stay date-only), and clicking a file shows that commit's read-only two-pane diff (panes labelled by the parent's and the commit's short hashes, **back to the commit** returns to the file list). The history toolbar is the IDE filter row — text-or-hash search, branch, user, date (today / last 7 / 30 days) and path — each growing an **×** to clear it while it holds a value. The branch filter reuses the branch popup (search, local/remote groups, foldable remote folders) and starts **unselected** (every branch); the picked row carries a ✓ and clicking it again clears it, while the user/date dropdowns' grey placeholder is the unselected state (= all). Entering history always resets the filters. History stays reachable with a clean working tree and reloads after a successful pull or merge. The commit detail and diff follow **File diff location** (with an external seat, double-click a file row to open its diff). A **path** filter also highlights the matching run of each path in the commit detail's file list: a commit usually touched more than one file, and the highlight names the one that pulled it into this list.
 14. The commit detail's header and a **right-click** on any history row both carry the three operations
     IDEA's history menu offers (in the header they are glyph buttons, named by the hover tip): **cherry-pick onto this branch** and **revert this commit** run at once
@@ -104,7 +109,8 @@ The panel in practice — the file list and the two-pane diff:
 18. **Right-clicking a file row** opens the IDEA-shaped file menu: **copy file name**, **copy full
     path** (the absolute path on disk, ready to paste into a terminal), **rollback**, **delete**,
     **add to .gitignore** and **file history**. Which entries appear depends on the file's state:
-    a conflicted file offers neither rollback nor delete; an untracked file offers no history, since
+    a conflicted file offers **Accept Yours** / **Accept Theirs** instead of rollback or delete;
+    an untracked file offers no history, since
     it has none yet; a staged new file offers **both** delete and rollback, and there **rollback**
     means unstage — the file stays on disk and drops back to untracked, unlike the toolbar's bulk
     rollback, which removes it. Rollback, delete and the `.gitignore` edit each ask for confirmation
@@ -129,6 +135,12 @@ The panel in practice — the file list and the two-pane diff:
     appear (a partial commit only adds a commit, never folds into the last one). The whole process
     only reads your repository and **never touches your real index or working tree**: a temporary
     index stages just the ticked blocks, and the commit is written from it.
+22. The branch popup's **Unstash…** opens the stash list: every `stash@{n}` with its message, source
+    branch and time, as many entries as there are. Each row can **Apply** (restore the change and
+    keep the stash), **Pop** (restore it and drop that entry), **Drop** (throw the entry away after a
+    confirmation) or **View contents** (fold a read-only patch out under the row). The newest stash
+    is no longer the only reachable one; the number used to restore is the one shown in the list,
+    and the list re-reads itself after every action.
 
 The history view in practice — branch graph, log filters and a commit's diff:
 
@@ -200,7 +212,9 @@ never runs `git add -A` outside the selected paths.
 - A commit stages the selected paths, then runs `git commit -F - -- <paths>`. Files already staged
   but not selected stay staged; a file with both staged and unstaged changes is tagged **部分暂存**
   and committed at its full working-tree state. An unresolved conflict is refused with
-  `unresolved-conflict` instead of staging the conflict markers.
+  `unresolved-conflict` instead of staging the conflict markers. While a merge is still open git
+  rejects a commit that names paths (`cannot do a partial commit during a merge`), so the selected
+  paths are staged and the commit runs without a pathspec, letting git write the merge commit.
 - Changed runs are paired by similarity rather than by position: a deleted line and an added line
   become one modification only when they are close enough, and a paired row then gets a word-level
   diff over it. Both panes are 18px per row, so a scroll offset converts straight into a row number
@@ -213,7 +227,7 @@ never runs `git add -A` outside the selected paths.
   and skips React re-rendering, so thousands of rows or diff lines follow the cursor without
   stuttering.
 - The HTTP surface is `POST /dsh-git-commit/api/<status|preview|diff|commit|generate|discover|init|read|
-  write|rollback|unstage|gitignore|config|branches|fetch|pull|push|checkout|branch|tag|merge|cherryPick|revert|reset|rebase|compare|log|show|
+  write|rollback|unstage|resolve|gitignore|config|branches|fetch|pull|push|checkout|branch|tag|merge|cherryPick|revert|reset|rebase|compare|log|show|
   tracking|stash|remotes|remote|cancel>` on DSH's own web server, JSON-only. Every request passes DSH's
   admission check first: the route registers with `auth: 'required'`, so the host's web service
   authenticates it before dispatch, and the plugin additionally calls `ctx.connection`'s
@@ -228,7 +242,10 @@ never runs `git add -A` outside the selected paths.
   an ssh URL is rejected as a bad request.
 - `unstage` runs `git restore --staged`, which drops a file back to unstaged and leaves its contents
   on disk; with nothing staged it answers `nothing-staged`, and a conflicted file answers
-  `unresolved-conflict`. `gitignore` appends one path to the repository root's `.gitignore` (creating
+  `unresolved-conflict`. `resolve` takes a `path` and a `side` (`ours` / `theirs`): it runs
+  `git checkout --ours/--theirs` and then `git add`, or `git rm` when the picked side has no blob
+  because it deleted the file — the answer's `removed` says which path it took, and a path that is
+  not in conflict answers `not-conflicted`. `gitignore` appends one path to the repository root's `.gitignore` (creating
   the file when there is none), never repeats a path already listed there, and escapes spaces, `*`
   and the other characters gitignore reserves.
 - The history view: `log` answers 200 commits by default (`limit` 1–1000, `skip` pages, one extra row
@@ -247,7 +264,11 @@ never runs `git add -A` outside the selected paths.
   (`name`, `rev`, optional `message`), `action: 'push'` (`name`, `remote`) or `action: 'delete'`
   (`name`): no message runs `git tag`, a message runs `git tag -a -m`, push runs
   `git push <remote> refs/tags/<name>`, delete removes only the local tag, and duplicate or invalid
-  names are left to git to refuse. `branch` with `action: 'delete'`, `kind: 'remote'` and `remote` runs
+  names are left to git to refuse. `stash` with `action: 'list'` answers `{ stashes }` (`index`,
+  `ref`, `branch`, `message`, `date`), `action: 'show'` with an `index` answers that stash's patch
+  text, and `apply` / `pop` / `drop` use the same `index` to pick an entry (0 when omitted) instead
+  of only the top of the stack. The list splits the branch and message out of the reflog subject; a
+  stash made without a message shows git's own `WIP on <branch>` line. `branch` with `action: 'delete'`, `kind: 'remote'` and `remote` runs
   `git push <remote> --delete <branch>`, deleting the remote branch and its local tracking ref;
   when the remote branch is already gone, only the stale local tracking ref is removed and the call
   still succeeds. `commit` with `amend: true` runs
@@ -293,8 +314,10 @@ never runs `git add -A` outside the selected paths.
   quietly.
 - Agent `bash` edits are not marked **本会话修改** (only the dedicated file tools are attributed).
 - The panel reflects the working tree relative to `HEAD`. Conflicts are listed and the banner offers
-  to continue or abort the open operation, but a conflicted file still has to be edited and checked
-  before the panel commits.
+  to continue or abort the open operation; a conflicted file can be settled in one click with
+  **Accept Yours** / **Accept Theirs**, which stages that side. There is no three-way merge view, so
+  reading both sides line by line still means opening an editor. When accepting yours leaves the
+  file identical to `HEAD` there is nothing to tick, so finish the merge with the banner's continue.
 - `git rev-parse @u` is not used to read the upstream: Apple's git resolves a bare `@u` as a path,
   so the upstream comes from `for-each-ref` `%(upstream:short)` instead.
 - The project list comes from Session working directories; with no Session at all there is nothing
