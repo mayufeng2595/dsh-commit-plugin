@@ -539,11 +539,34 @@ window.__ModuleLoader__.load({
       'empty.retry': '重试',
       'error.commit': '提交失败：{message}',
       'error.rollback': '回滚失败：{message}',
+      'error.unstage': '取消暂存失败：{message}',
+      'error.delete': '删除失败：{message}',
+      'error.ignore': '写入 .gitignore 失败：{message}',
       'rollback.title': '回滚这些改动？',
       'rollback.body': '将丢弃 {count} 个文件的未提交改动（包括已暂存内容），并删除未跟踪文件。此操作不可撤销。',
       'rollback.confirm': '回滚',
       'rollback.cancel': '取消',
+      'unstage.title': '取消这些文件的暂存？',
+      'unstage.body': '{count} 个文件退出暂存区，磁盘上的内容保持不变。',
+      'unstage.confirm': '取消暂存',
+      'delete.title': '删除这些文件？',
+      'delete.body': '将从磁盘上删除 {count} 个文件，未跟踪的新文件一并消失。此操作不可撤销。',
+      'delete.confirm': '删除',
       'notice.rolledBack': '已回滚 {count} 个文件的改动',
+      'notice.unstaged': '已取消 {count} 个文件的暂存',
+      'notice.deleted': '已删除 {count} 个文件',
+      'notice.ignored': '已将 {path} 加入 .gitignore',
+      'notice.ignoredKept': '{path} 已经在 .gitignore 里了',
+      'file.menu': '文件操作',
+      'file.copyName': '复制文件名称',
+      'file.copyPath': '复制文件全路径',
+      'file.rollback': '回滚',
+      'file.delete': '删除',
+      'file.ignore': '添加到 .gitignore',
+      'file.history': '提交历史',
+      'file.copyFailed': '复制失败，请手动复制。',
+      'notice.copiedName': '已复制文件名 {name}',
+      'notice.copiedPath': '已复制路径 {path}',
       'section.changes': '更改',
       'section.unversioned': '未进行版本管理的文件',
       'commit.push': '提交并推送',
@@ -728,9 +751,11 @@ window.__ModuleLoader__.load({
       'compare.loading': '正在比较…',
       'header.history': '显示提交历史',
       'history.title': '提交历史',
+      'history.fileTitle': '提交历史：{name}',
       'history.count': '{count} 个提交',
       'history.loading': '正在读取历史…',
       'history.empty': '这个仓库还没有提交。',
+      'history.fileEmpty': '这个文件还没有提交记录。',
       'history.loadMore': '加载更多',
       'history.loadingMore': '正在加载…',
       'history.hint': '在左侧选择一个提交，这里会显示它的说明和改动。',
@@ -833,11 +858,34 @@ window.__ModuleLoader__.load({
       'empty.retry': 'Retry',
       'error.commit': 'Commit failed: {message}',
       'error.rollback': 'Rollback failed: {message}',
+      'error.unstage': 'Unstage failed: {message}',
+      'error.delete': 'Delete failed: {message}',
+      'error.ignore': 'Could not write .gitignore: {message}',
       'rollback.title': 'Discard these changes?',
       'rollback.body': 'This drops the uncommitted changes of {count} file(s), including staged content, and deletes untracked files. This cannot be undone.',
       'rollback.confirm': 'Rollback',
       'rollback.cancel': 'Cancel',
+      'unstage.title': 'Take these files out of the index?',
+      'unstage.body': '{count} file(s) leave the index; what is on disk stays as it is.',
+      'unstage.confirm': 'Unstage',
+      'delete.title': 'Delete these files?',
+      'delete.body': 'This removes {count} file(s) from disk, untracked files included. This cannot be undone.',
+      'delete.confirm': 'Delete',
       'notice.rolledBack': 'Rolled back {count} file(s)',
+      'notice.unstaged': 'Unstaged {count} file(s)',
+      'notice.deleted': 'Deleted {count} file(s)',
+      'notice.ignored': 'Added {path} to .gitignore',
+      'notice.ignoredKept': '{path} is already in .gitignore',
+      'file.menu': 'File actions',
+      'file.copyName': 'Copy File Name',
+      'file.copyPath': 'Copy File Path',
+      'file.rollback': 'Rollback',
+      'file.delete': 'Delete',
+      'file.ignore': 'Add to .gitignore',
+      'file.history': 'Show History',
+      'file.copyFailed': 'Could not copy; copy it by hand.',
+      'notice.copiedName': 'File name copied: {name}',
+      'notice.copiedPath': 'File path copied: {path}',
       'section.changes': 'Changes',
       'section.unversioned': 'Unversioned Files',
       'commit.push': 'Commit and Push',
@@ -1022,9 +1070,11 @@ window.__ModuleLoader__.load({
       'compare.loading': 'Comparing…',
       'header.history': 'Show commit history',
       'history.title': 'Commit history',
+      'history.fileTitle': 'History: {name}',
       'history.count': '{count} commit(s)',
       'history.loading': 'Loading history…',
       'history.empty': 'This repository has no commits yet.',
+      'history.fileEmpty': 'No commit has touched this file yet.',
       'history.loadMore': 'Load more',
       'history.loadingMore': 'Loading…',
       'history.hint': 'Select a commit on the left to see its message and changes here.',
@@ -1095,6 +1145,19 @@ window.__ModuleLoader__.load({
       cherryPick: 'verb.cherryPick',
       revert: 'verb.revert',
       reset: 'verb.reset',
+    }
+
+    /**
+     * What each file confirmation asks the Host to do. The three share one
+     * dialog because they share one shape: a list of paths, and no way back
+     * once the answer arrives.
+     */
+    const ROLLBACK_ACTIONS = {
+      rollback: { method: 'rollback', notice: 'notice.rolledBack', error: 'error.rollback' },
+      // A staged new file rolls back by leaving the index, not by vanishing.
+      unstage: { method: 'unstage', notice: 'notice.unstaged', error: 'error.unstage' },
+      // The Host's discard already deletes untracked and staged-new paths.
+      delete: { method: 'rollback', notice: 'notice.deleted', error: 'error.delete' },
     }
 
     /** How each notice kind reads in the band under the diff. */
@@ -1285,6 +1348,131 @@ window.__ModuleLoader__.load({
         else changes.push(file)
       }
       return { changes, unversioned }
+    }
+
+    /**
+     * The last part of one repository-relative path.
+     * @param {string} path - slash-separated path.
+     * @returns {string} the file name.
+     */
+    function fileBaseName(path) {
+      const parts = String(path ?? '').split('/')
+      return parts[parts.length - 1] ?? ''
+    }
+
+    /**
+     * Split a path around the first case-insensitive occurrence of the history
+     * file filter. A filtered log lists every file the commit touched, so the
+     * matched run is what explains why the commit is there at all.
+     * @param {string} path - repository-relative path.
+     * @param {string} filter - the path filter in force, not the box draft.
+     * @returns {Array<{text: string, hit: boolean}>} one segment per part.
+     */
+    function pathMatchParts(path, filter) {
+      const text = String(path ?? '')
+      const needle = String(filter ?? '').trim()
+      if (needle === '') return [{ text, hit: false }]
+      const index = text.toLowerCase().indexOf(needle.toLowerCase())
+      if (index < 0) return [{ text, hit: false }]
+      const parts = []
+      if (index > 0) parts.push({ text: text.slice(0, index), hit: false })
+      parts.push({ text: text.slice(index, index + needle.length), hit: true })
+      if (index + needle.length < text.length) {
+        parts.push({ text: text.slice(index + needle.length), hit: false })
+      }
+      return parts
+    }
+
+    /**
+     * The path a file has on disk: the repository root the Host reported plus
+     * the repository-relative path, written with the separator that root
+     * already uses so it pastes straight into a terminal.
+     * @param {string} root - absolute repository root.
+     * @param {string} path - repository-relative path with forward slashes.
+     * @returns {string} the absolute path.
+     */
+    function absolutePath(root, path) {
+      const base = String(root ?? '').replace(/[\\/]+$/, '')
+      const parts = String(path ?? '').split('/').filter(part => part !== '' && part !== '.')
+      if (base === '') return parts.join('/')
+      const separator = base.includes('\\') ? '\\' : '/'
+      return [base, ...parts].join(separator)
+    }
+
+    /**
+     * Which entries one file row's context menu holds. IDEA's rule: an action
+     * only appears when the file's own status can answer for it, so an
+     * untracked file is deleted or ignored but never rolled back, and a
+     * conflicted file waits for git instead of the panel.
+     * @param {object} file - status entry.
+     * @param {function} t - translate this plugin's dictionary.
+     * @returns {Array<Array<{ id: string, label: string, danger: boolean }>>} menu groups.
+     */
+    function fileMenuGroups(file, t) {
+      const groups = [[
+        { id: 'copyName', label: t('file.copyName'), danger: false },
+        { id: 'copyPath', label: t('file.copyPath'), danger: false },
+      ]]
+      const changes = []
+      if (file.kind === 'untracked') {
+        changes.push({ id: 'delete', label: t('file.delete'), danger: true })
+        changes.push({ id: 'ignore', label: t('file.ignore'), danger: false })
+      } else if (file.kind !== 'conflict') {
+        // A staged new file has nothing to discard but its own staging.
+        changes.push({ id: 'rollback', label: t('file.rollback'), danger: true })
+        if (file.kind === 'added') changes.push({ id: 'delete', label: t('file.delete'), danger: true })
+      }
+      if (changes.length > 0) groups.push(changes)
+      // A file git has never seen has no history to read.
+      if (file.kind !== 'untracked') {
+        groups.push([{ id: 'history', label: t('file.history'), danger: false }])
+      }
+      return groups
+    }
+
+    /**
+     * Where a menu opened at the pointer belongs, folded back inside the body
+     * it lives in so a click near an edge still shows every entry.
+     * @param {{ x: number, y: number }} point - where the menu was asked for.
+     * @param {{ left: number, top: number, right: number, bottom: number }} bodyBox - the body it lives in.
+     * @param {{ left: number, top: number }} rootBox - the panel it is positioned against.
+     * @param {{ width: number, height: number }} size - the menu's own size.
+     * @returns {{ left: number, top: number }} the point in panel coordinates.
+     */
+    function menuPlacement(point, bodyBox, rootBox, size) {
+      const minLeft = bodyBox.left - rootBox.left + 8
+      const minTop = bodyBox.top - rootBox.top + 8
+      const maxLeft = Math.max(minLeft, bodyBox.right - rootBox.left - size.width - 8)
+      const maxTop = Math.max(minTop, bodyBox.bottom - rootBox.top - size.height - 8)
+      return {
+        left: Math.max(minLeft, Math.min(point.x, maxLeft)),
+        top: Math.max(minTop, Math.min(point.y, maxTop)),
+      }
+    }
+
+    /**
+     * Put a menu that opened at the pointer where it still fits, and hand its
+     * first entry the focus so Escape works without a click.
+     * @param {{ x: number, y: number } | null} point - where the menu was asked for.
+     * @param {{ current: object | null }} menuRef - the menu box.
+     * @param {{ current: object | null }} rootRef - the panel it is measured against.
+     * @returns {void}
+     */
+    function placePointerMenu(point, menuRef, rootRef) {
+      const menu = menuRef.current
+      const body = menu === null || menu === undefined ? null : menu.parentElement
+      const root = rootRef.current
+      if (point === null || menu === null || body === null || root === null) return
+      const placed = menuPlacement(
+        point,
+        body.getBoundingClientRect(),
+        root.getBoundingClientRect(),
+        { width: menu.offsetWidth, height: menu.offsetHeight },
+      )
+      menu.style.left = `${Math.round(placed.left)}px`
+      menu.style.top = `${Math.round(placed.top)}px`
+      const first = menu.querySelector('button:not([disabled])') ?? menu
+      first.focus({ preventScroll: true })
     }
 
     /**
@@ -1833,6 +2021,11 @@ window.__ModuleLoader__.load({
       /** The history row's context menu: commit hash plus the viewport point it opened at. */
       const [commitMenu, setCommitMenu] = useState(null)
       const commitMenuRef = useRef(null)
+      /** The file row's context menu: the entry it belongs to and the point it opened at. */
+      const [fileMenu, setFileMenu] = useState(null)
+      const fileMenuRef = useRef(null)
+      /** The file the history view is filtered to, '' for the whole log. */
+      const [fileHistoryPath, setFileHistoryPath] = useState('')
       const historyTokenRef = useRef(0)
       const detailTokenRef = useRef(0)
       /** IDEA-style log filters sent to the host: ref / author / date preset / path. */
@@ -1909,8 +2102,10 @@ window.__ModuleLoader__.load({
         setHistoryHash('')
         setCommitDetail(null)
         setCommitMenu(null)
+        setFileMenu(null)
         setHistoryQuery('')
         setHistoryPathDraft('')
+        setFileHistoryPath('')
         historyFiltersRef.current = { ref: '', author: '', since: '', path: '' }
         setHistoryFilters(historyFiltersRef.current)
         setHistoryAuthors([])
@@ -2101,9 +2296,10 @@ window.__ModuleLoader__.load({
        * Load one page of the commit history. Skip 0 replaces the list; a later
        * skip appends the next page under it.
        * @param {number} [skip] - how many commits the list already holds.
+       * @returns {Promise<Array<object>>} the commits this page answered with.
        */
       const loadHistory = useCallback(async (skip = 0) => {
-        if (cwd === '') return
+        if (cwd === '') return []
         const token = historyTokenRef.current + 1
         historyTokenRef.current = token
         const filters = historyFiltersRef.current
@@ -2131,8 +2327,9 @@ window.__ModuleLoader__.load({
             commits: skip === 0 ? commits : [...(previous?.commits ?? []), ...commits],
             hasMore: page.hasMore === true,
           }))
+          return commits
         } catch (error) {
-          if (historyTokenRef.current !== token) return
+          if (historyTokenRef.current !== token) return []
           setHistory(previous => ({
             loading: false,
             loadingMore: false,
@@ -2140,30 +2337,7 @@ window.__ModuleLoader__.load({
             commits: previous?.commits ?? [],
             hasMore: previous?.hasMore === true,
           }))
-        }
-      }, [cwd, t])
-
-      /**
-       * Select one commit and read its message and changed files. The detail
-       * always stays in the panel's own column, whatever 文件比对位置 says;
-       * only a clicked file's diff leaves for the external seat.
-       * @param {string} hash - the commit's short hash.
-       */
-      const openCommit = useCallback(async (hash) => {
-        const token = detailTokenRef.current + 1
-        detailTokenRef.current = token
-        diffTokenRef.current += 1
-        setHistoryHash(hash)
-        setPreview(null)
-        setSelectedPath('')
-        setCommitDetail({ loading: true, hash })
-        try {
-          const data = await api('show', { cwd, hash })
-          if (detailTokenRef.current !== token) return
-          setCommitDetail({ loading: false, hash, data })
-        } catch (error) {
-          if (detailTokenRef.current !== token) return
-          setCommitDetail({ loading: false, hash, error: errorText(t, error) })
+          return []
         }
       }, [cwd, t])
 
@@ -2191,6 +2365,40 @@ window.__ModuleLoader__.load({
           setPreview({ path: file.path, error: errorText(t, error), rows: [] })
         }
       }, [cwd, t, externalDiff, routeDiff])
+
+      /**
+       * Select one commit and read its message and changed files. The detail
+       * always stays in the panel's own column, whatever 文件比对位置 says;
+       * only a clicked file's diff leaves for the external seat. Inside one
+       * file's own history the click lands on that file's comparison instead,
+       * because that is the only question the list is answering.
+       * @param {string} hash - the commit's short hash.
+       */
+      const openCommit = useCallback(async (hash, filePath = null) => {
+        const token = detailTokenRef.current + 1
+        detailTokenRef.current = token
+        diffTokenRef.current += 1
+        setHistoryHash(hash)
+        setPreview(null)
+        setSelectedPath('')
+        setCommitDetail({ loading: true, hash })
+        try {
+          const answer = await api('show', { cwd, hash })
+          if (detailTokenRef.current !== token) return
+          setCommitDetail({ loading: false, hash, data: answer })
+          const target = filePath ?? fileHistoryPath
+          if (target === '') return
+          // A commit the path filter still lists can hold the file under the
+          // name it had before a rename; anything else falls back to the path
+          // the menu named.
+          const touched = (Array.isArray(answer.files) ? answer.files : [])
+            .find(entry => entry.path === target || entry.origPath === target)
+          void openCommitFile(hash, touched ?? { path: target, origPath: null })
+        } catch (error) {
+          if (detailTokenRef.current !== token) return
+          setCommitDetail({ loading: false, hash, error: errorText(t, error) })
+        }
+      }, [cwd, t, fileHistoryPath, openCommitFile])
 
       /** Leave the file diff and return to the commit's own detail. */
       const closeCommitFile = useCallback(() => {
@@ -2251,6 +2459,7 @@ window.__ModuleLoader__.load({
         setSelectedPath('')
         setHistoryOpen(next)
         setCommitMenu(null)
+        setFileHistoryPath('')
         setHistBranchOpen(false)
         setHistBranchQuery('')
         if (next) {
@@ -2269,6 +2478,45 @@ window.__ModuleLoader__.load({
       }, [branchData, cwd, loadHistory])
 
       /**
+       * Open the history view on one file: IDEA's list of the commits that
+       * touched this path, where picking one compares this file's two
+       * versions. The path filter is the one the toolbar already shows, so
+       * its × is the way back to the whole log.
+       * @param {object} file - status entry.
+       * @returns {Promise<void>} settles once the list and its newest diff are on screen.
+       */
+      const openFileHistory = useCallback(async (file) => {
+        window.clearTimeout(editTimerRef.current)
+        await flushSave()
+        diffTokenRef.current += 1
+        historyOpenRef.current = true
+        setHistoryOpen(true)
+        setPreview(null)
+        setSelectedPath('')
+        setCommitMenu(null)
+        setFileMenu(null)
+        setHistBranchOpen(false)
+        setHistBranchQuery('')
+        setHistoryHash('')
+        setCommitDetail(null)
+        setFileHistoryPath(file.path)
+        // IDEA reads one file's history on the current branch, not on every
+        // branch the repository happens to hold.
+        historyFiltersRef.current = { ref: 'HEAD', author: '', since: '', path: file.path }
+        setHistoryFilters(historyFiltersRef.current)
+        setHistoryPathDraft(file.path)
+        const commits = await loadHistory(0)
+        // The newest revision is the one IDEA opens first, so the comparison
+        // is on screen before the first click.
+        const newest = Array.isArray(commits) && commits.length > 0 ? commits[0] : null
+        if (newest !== null) void openCommit(newest.hash, file.path)
+        // The branch filter needs the branch table; reuse the popup's cache.
+        if (branchData === null) {
+          void api('branches', { cwd }).then(data => setBranchData(data)).catch(() => {})
+        }
+      }, [branchData, cwd, flushSave, loadHistory, openCommit])
+
+      /**
        * Change one host-side log filter and reload the first page. The selected
        * commit and its detail belong to the old result set, so they are dropped.
        * @param {string} key - ref | author | since | path.
@@ -2277,6 +2525,9 @@ window.__ModuleLoader__.load({
       const setHistoryFilter = useCallback((key, value) => {
         const next = { ...historyFiltersRef.current, [key]: value }
         historyFiltersRef.current = next
+        // The file-history gesture owns the path filter, so editing that
+        // filter by hand — or clearing it — moves the view with it.
+        if (key === 'path') setFileHistoryPath(value)
         setHistoryFilters(next)
         setHistoryHash('')
         setCommitDetail(null)
@@ -2452,6 +2703,7 @@ window.__ModuleLoader__.load({
 
       const runRollback = useCallback(async () => {
         const paths = Array.isArray(rollbackTarget?.paths) ? rollbackTarget.paths : []
+        const action = ROLLBACK_ACTIONS[rollbackTarget?.action] ?? ROLLBACK_ACTIONS.rollback
         setRollbackTarget(null)
         if (paths.length === 0 || busy) return
         // Pending edits must land before the discard, or the debounced write
@@ -2464,7 +2716,7 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setNotice(null)
         try {
-          const result = await api('rollback', { cwd, sessionId, paths })
+          const result = await api(action.method, { cwd, sessionId, paths })
           setSelected(previous => {
             const next = new Set(previous)
             for (const path of paths) next.delete(path)
@@ -2474,9 +2726,12 @@ window.__ModuleLoader__.load({
           setPreview(null)
           if (externalDiffRef.current) notifyDiffStale(cwd)
           if (result.status !== null && result.status !== undefined) setData({ ...result.status, cwd })
-          setNotice({ kind: 'ok', text: t('notice.rolledBack', { count: result.rolledBack.length }) })
+          const done = Array.isArray(result.rolledBack)
+            ? result.rolledBack
+            : (Array.isArray(result.unstaged) ? result.unstaged : paths)
+          setNotice({ kind: 'ok', text: t(action.notice, { count: done.length }) })
         } catch (error) {
-          setNotice({ kind: 'error', text: t('error.rollback', { message: error instanceof Error ? error.message : String(error) }) })
+          setNotice({ kind: 'error', text: t(action.error, { message: error instanceof Error ? error.message : String(error) }) })
         } finally {
           busyRef.current = false
           setBusy(false)
@@ -2533,7 +2788,8 @@ window.__ModuleLoader__.load({
       // (the plugin's own `window` may not see presses elsewhere in the shell),
       // and a window blur covers presses that land in another frame or app.
       useEffect(() => {
-        if (!settingsOpen && !branchOpen && !histBranchOpen && dialog === null && rollbackTarget === null && commitMenu === null) return undefined
+        if (!settingsOpen && !branchOpen && !histBranchOpen && dialog === null
+          && rollbackTarget === null && commitMenu === null && fileMenu === null) return undefined
         // The shell and the panel can live in different documents (frames), so
         // a press in the sidebar or a sibling pane never reaches this frame's
         // own document. Walk up to the top and listen on every ancestor too.
@@ -2570,6 +2826,10 @@ window.__ModuleLoader__.load({
             const box = commitMenuRef.current
             if (box === null || !box.contains(event.target)) setCommitMenu(null)
           }
+          if (fileMenu !== null) {
+            const box = fileMenuRef.current
+            if (box === null || !box.contains(event.target)) setFileMenu(null)
+          }
           // Modal masks only span the panel; a press beyond it dismisses too.
           const root = rootRef.current
           if (root === null || !root.contains(event.target)) {
@@ -2583,6 +2843,7 @@ window.__ModuleLoader__.load({
           setBranchExpanded('')
           setHistBranchOpen(false)
           setCommitMenu(null)
+          setFileMenu(null)
           setDialog(null)
           setRollbackTarget(null)
         }
@@ -2592,7 +2853,7 @@ window.__ModuleLoader__.load({
           for (const doc of docs) doc.removeEventListener('pointerdown', onPointerDown, true)
           window.removeEventListener('blur', onBlur)
         }
-      }, [settingsOpen, branchOpen, histBranchOpen, dialog, rollbackTarget, commitMenu])
+      }, [settingsOpen, branchOpen, histBranchOpen, dialog, rollbackTarget, commitMenu, fileMenu])
 
       // The branch table belongs to one project, so a switch drops the old answer.
       useEffect(() => {
@@ -2667,38 +2928,26 @@ window.__ModuleLoader__.load({
       // The commit menu opens at the pointer, then folds back inside the body;
       // its first entry takes focus so Escape works without a click.
       useLayoutEffect(() => {
-        const menu = commitMenuRef.current
-        const body = menu === null ? null : menu.parentElement
-        const root = rootRef.current
-        if (commitMenu === null || menu === null || body === null || root === null) return
-        const bodyBox = body.getBoundingClientRect()
-        const rootBox = root.getBoundingClientRect()
-        // The menu is absolutely positioned against the panel, so both the
-        // pointer and the clamp live in that same coordinate space.
-        const width = menu.offsetWidth
-        const height = menu.offsetHeight
-        const minLeft = bodyBox.left - rootBox.left + 8
-        const minTop = bodyBox.top - rootBox.top + 8
-        const maxLeft = Math.max(minLeft, bodyBox.right - rootBox.left - width - 8)
-        const maxTop = Math.max(minTop, bodyBox.bottom - rootBox.top - height - 8)
-        const left = Math.max(minLeft, Math.min(commitMenu.x, maxLeft))
-        const top = Math.max(minTop, Math.min(commitMenu.y, maxTop))
-        menu.style.left = `${Math.round(left)}px`
-        menu.style.top = `${Math.round(top)}px`
-        const first = menu.querySelector('button:not([disabled])') ?? menu
-        first.focus({ preventScroll: true })
+        placePointerMenu(commitMenu, commitMenuRef, rootRef)
       }, [commitMenu])
 
-      // A scrolling history list would leave the menu floating over another row.
+      // The file menu is the same gesture on the working-tree list.
+      useLayoutEffect(() => {
+        placePointerMenu(fileMenu, fileMenuRef, rootRef)
+      }, [fileMenu])
+
+      // A scrolling list would leave either menu floating over another row.
       useEffect(() => {
-        if (commitMenu === null) return undefined
+        if (commitMenu === null && fileMenu === null) return undefined
         const onScroll = (event) => {
-          if (commitMenuRef.current?.contains(event.target)) return
-          setCommitMenu(null)
+          if (commitMenu !== null && commitMenuRef.current?.contains(event.target)) return
+          if (fileMenu !== null && fileMenuRef.current?.contains(event.target)) return
+          if (commitMenu !== null) setCommitMenu(null)
+          if (fileMenu !== null) setFileMenu(null)
         }
         window.addEventListener('scroll', onScroll, true)
         return () => window.removeEventListener('scroll', onScroll, true)
-      }, [commitMenu])
+      }, [commitMenu, fileMenu])
 
       /**
        * Run one branch or sync operation and fold the answer back into the panel.
@@ -2967,18 +3216,22 @@ window.__ModuleLoader__.load({
       }, [historyHash, openCommit])
 
       /**
-       * Copy one full revision number, falling back to the old selection
-       * command when the clipboard API is unavailable in the panel's frame.
-       * @param {string} hash - the revision number to copy.
+       * Put one piece of text on the clipboard, falling back to the old
+       * selection command when the clipboard API is unavailable in the panel's
+       * frame. The caller names both notices so each gesture can say what it
+       * copied.
+       * @param {string} text - what to copy.
+       * @param {string} copiedText - the notice once it lands.
+       * @param {string} failedText - the notice when it does not.
        * @returns {Promise<void>} settles after the notice is set.
        */
-      const copyRevision = useCallback(async (hash) => {
-        const text = String(hash ?? '')
-        if (text === '') return
+      const copyText = useCallback(async (text, copiedText, failedText) => {
+        const value = String(text ?? '')
+        if (value === '') return
         let copied = false
         try {
           if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
-            await navigator.clipboard.writeText(text)
+            await navigator.clipboard.writeText(value)
             copied = true
           }
         } catch {
@@ -2987,7 +3240,7 @@ window.__ModuleLoader__.load({
         if (!copied) {
           try {
             const area = document.createElement('textarea')
-            area.value = text
+            area.value = value
             area.style.position = 'fixed'
             area.style.top = '0'
             area.style.left = '0'
@@ -3002,10 +3255,111 @@ window.__ModuleLoader__.load({
             copied = false
           }
         }
-        setNotice(copied
-          ? { kind: 'ok', text: t('notice.copied', { hash: text }) }
-          : { kind: 'error', text: t('notice.copyFailed') })
-      }, [t])
+        setNotice(copied ? { kind: 'ok', text: copiedText } : { kind: 'error', text: failedText })
+      }, [])
+
+      /**
+       * Copy one full revision number.
+       * @param {string} hash - the revision number to copy.
+       * @returns {Promise<void>} settles after the notice is set.
+       */
+      const copyRevision = useCallback(async (hash) => {
+        const text = String(hash ?? '')
+        await copyText(text, t('notice.copied', { hash: text }), t('notice.copyFailed'))
+      }, [copyText, t])
+
+      /**
+       * Open the file row's context menu at the pointer. The row keeps its own
+       * status because the entries it offers depend on it.
+       * @param {object} file - the right-clicked status entry.
+       * @param {MouseEvent} event - the contextmenu event carrying the point.
+       * @returns {void}
+       */
+      const openFileMenu = useCallback((file, event) => {
+        event.preventDefault()
+        const root = rootRef.current
+        const box = root === null ? null : root.getBoundingClientRect()
+        setFileMenu({
+          file,
+          x: event.clientX - (box === null ? 0 : box.left),
+          y: event.clientY - (box === null ? 0 : box.top),
+        })
+      }, [])
+
+      /**
+       * Write one path into the repository's own `.gitignore`, creating that
+       * file when the project has none. The Host answers with a fresh status,
+       * so the ignored file leaves the list without another round trip.
+       * @param {string} path - repository-relative path.
+       * @returns {Promise<void>} settles after the notice is set.
+       */
+      const runGitignore = useCallback(async (path) => {
+        if (path === '' || busyRef.current) return
+        busyRef.current = true
+        requestRef.current += 1
+        setBusy(true)
+        setNotice(null)
+        try {
+          const result = await api('gitignore', { cwd, sessionId, path })
+          setSelected(previous => {
+            if (!previous.has(path)) return previous
+            const next = new Set(previous)
+            next.delete(path)
+            return next
+          })
+          if (selectedPath === path) {
+            window.clearTimeout(editTimerRef.current)
+            diffTokenRef.current += 1
+            setSelectedPath('')
+            setPreview(null)
+          }
+          if (result.status !== null && result.status !== undefined) setData({ ...result.status, cwd })
+          setNotice({
+            kind: 'ok',
+            text: t(result.added === true ? 'notice.ignored' : 'notice.ignoredKept', { path }),
+          })
+        } catch (error) {
+          setNotice({ kind: 'error', text: t('error.ignore', { message: error instanceof Error ? error.message : String(error) }) })
+        } finally {
+          busyRef.current = false
+          setBusy(false)
+        }
+      }, [busy, cwd, selectedPath, sessionId, t])
+
+      /**
+       * Run one entry of the file menu, then take the menu away. The
+       * destructive entries stop at a confirmation that says what it costs.
+       * @param {string} id - copyName | copyPath | rollback | delete | ignore | history.
+       * @returns {void}
+       */
+      const runFileMenuAction = useCallback((id) => {
+        if (fileMenu === null) return
+        const file = fileMenu.file
+        setFileMenu(null)
+        if (id === 'copyName') {
+          const name = fileBaseName(file.path)
+          void copyText(name, t('notice.copiedName', { name }), t('file.copyFailed'))
+          return
+        }
+        if (id === 'copyPath') {
+          const full = absolutePath(data?.repo?.root, file.path)
+          void copyText(full, t('notice.copiedPath', { path: full }), t('file.copyFailed'))
+          return
+        }
+        if (id === 'rollback') {
+          setRollbackTarget({ paths: [file.path], action: file.kind === 'added' ? 'unstage' : 'rollback' })
+          return
+        }
+        if (id === 'delete') {
+          setRollbackTarget({ paths: [file.path], action: 'delete' })
+          return
+        }
+        if (id === 'ignore') {
+          void runGitignore(file.path)
+          return
+        }
+        if (id === 'history') void openFileHistory(file)
+      }, [copyText, data, fileMenu, openFileHistory, runGitignore, t])
 
       /**
        * Run one entry of the commit menu, then take the menu away.
@@ -3504,6 +3858,10 @@ window.__ModuleLoader__.load({
 
       const onKeyDown = useCallback((event) => {
         if (event.key === 'Escape') {
+          if (fileMenu !== null) {
+            setFileMenu(null)
+            return
+          }
           if (commitMenu !== null) {
             setCommitMenu(null)
             return
@@ -3530,7 +3888,7 @@ window.__ModuleLoader__.load({
           }
           void submit(false)
         }
-      }, [branchOpen, histBranchOpen, dialog, submit, submitDialog, commitMenu])
+      }, [branchOpen, histBranchOpen, dialog, submit, submitDialog, commitMenu, fileMenu])
 
 
 
@@ -3881,6 +4239,10 @@ window.__ModuleLoader__.load({
           amend, runHistoryAction, detached: view?.repo?.detached === true,
           commitMenu, commitMenuRef, onCommitMenu: openCommitMenu,
           onCommitMenuAction: runCommitMenuAction, commitMenuBusy: opBusy,
+          fileMenu, fileMenuRef, onFileMenu: openFileMenu,
+          onFileMenuAction: runFileMenuAction, fileMenuBusy: busy || opBusy,
+          fileHistoryPath,
+          historyPathFilter: historyFilters.path,
           splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
           listWidth, splitRef, startListDrag,
           saveState, editBodyRef, editGutterRef, onEditInput,
@@ -3955,27 +4317,12 @@ window.__ModuleLoader__.load({
           onSubmit: submitDialog,
           onCancel: () => { setDialog(null) },
         }),
-        rollbackTarget !== null ? h('div', {
-          className: 'dshgc-modal-mask',
-          role: 'dialog',
-          'aria-modal': true,
-          'aria-label': t('rollback.title'),
-          onClick: () => setRollbackTarget(null),
-          onKeyDown: (event) => { if (event.key === 'Escape') setRollbackTarget(null) },
-        },
-          h('div', { className: 'dshgc-modal', onClick: event => event.stopPropagation() },
-            h('div', { className: 'dshgc-modal-title' }, t('rollback.title')),
-            h('div', { className: 'dshgc-modal-body' }, t('rollback.body', { count: rollbackTarget.paths.length })),
-            h('ul', { className: 'dshgc-modal-list' },
-              rollbackTarget.paths.slice(0, 12).map(path => h('li', { key: path }, path)),
-              rollbackTarget.paths.length > 12 ? h('li', { className: 'dshgc-modal-more' }, `… +${rollbackTarget.paths.length - 12}`) : null,
-            ),
-            h('div', { className: 'dshgc-modal-actions' },
-              h('button', { type: 'button', className: 'dshgc-secondary', onClick: () => setRollbackTarget(null) }, t('rollback.cancel')),
-              h('button', { type: 'button', className: 'dshgc-danger', onClick: () => { void runRollback() } }, t('rollback.confirm')),
-            ),
-          ),
-        ) : null,
+        rollbackTarget !== null ? renderFileConfirm({
+          t,
+          target: rollbackTarget,
+          onCancel: () => setRollbackTarget(null),
+          onConfirm: () => { void runRollback() },
+        }) : null,
       )
     }
 
@@ -4017,6 +4364,7 @@ window.__ModuleLoader__.load({
         startSplitDrag, syncPaneScroll, listWidth, splitRef, startListDrag,
         saveState, editBodyRef, editGutterRef, onEditInput, externalDiff, openOnDblClick,
         seatPlacement, seatReady, onSeatChange, amend,
+        fileMenu, fileMenuRef, onFileMenu, onFileMenuAction, fileMenuBusy,
       } = view
       if (cwd === '') {
         return emptyState(t('empty.noProject.title'), t('empty.noProject.body'))
@@ -4132,6 +4480,10 @@ window.__ModuleLoader__.load({
         key: file.path,
         className: `dshgc-row ${selectedPath === file.path ? 'dshgc-row-open' : ''}`,
         style: { paddingLeft: `${6 + depth * 14}px` },
+        // IDEA answers a right click anywhere on the row, checkbox included.
+        onContextMenu: typeof onFileMenu === 'function'
+          ? event => { onFileMenu(file, event) }
+          : undefined,
       },
         h('input', {
           type: 'checkbox',
@@ -4185,13 +4537,30 @@ window.__ModuleLoader__.load({
           sectionOf(t('section.unversioned'), unversioned, 'unversioned'),
         ),
       )
+
+      /**
+       * Hang the file menu beside the list, the way the history view hangs the
+       * commit menu: outside the scrolling split, inside the same body box.
+       * @param {object} split - the body already built.
+       * @returns {object} the split, plus the menu once one is open.
+       */
+      const withFileMenu = split => (fileMenu === null || fileMenu === undefined
+        ? split
+        : h(React.Fragment, null, split, renderFileMenu({
+          t,
+          menu: fileMenu,
+          busy: fileMenuBusy === true,
+          menuRef: fileMenuRef,
+          onAction: onFileMenuAction,
+        })))
+
       // With the diff in an external seat the list owns the whole body: no
       // preview column, and no divider to drag against nothing.
       if (externalDiff === true) {
-        return h('div', { className: 'dshgc-split dshgc-solo' }, listColumn)
+        return withFileMenu(h('div', { className: 'dshgc-split dshgc-solo' }, listColumn))
       }
       const seatSwitcher = renderSeatSwitcher({ placement: seatPlacement, seatReady, onChange: onSeatChange, t })
-      return h('div', {
+      return withFileMenu(h('div', {
         className: 'dshgc-split',
         ref: splitRef,
         // An unset width leaves the CSS default in charge; a drag takes over.
@@ -4211,7 +4580,7 @@ window.__ModuleLoader__.load({
             preview, t, splitRatio, diffBoxRef, leftPaneRef, rightPaneRef, startSplitDrag, syncPaneScroll,
             saveState, editBodyRef, editGutterRef, onEditInput,
           })),
-      )
+      ))
     }
 
     /**
@@ -4304,6 +4673,8 @@ window.__ModuleLoader__.load({
         listWidth, splitRef, startListDrag, saveState, editBodyRef, editGutterRef, onEditInput,
         seatPlacement, seatReady, onSeatChange, runHistoryAction, detached, externalDiff, openOnDblClick,
         commitMenu, commitMenuRef, onCommitMenu, onCommitMenuAction, commitMenuBusy,
+        fileHistoryPath = '',
+        historyPathFilter = '',
       } = view
       const allCommits = Array.isArray(history?.commits) ? history.commits : []
       const needle = typeof historyQuery === 'string' ? historyQuery.trim().toLowerCase() : ''
@@ -4317,13 +4688,16 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dshgc-list' },
           h('div', { className: 'dshgc-section' },
             h('div', { className: 'dshgc-section-head' },
-              h('span', { className: 'dshgc-section-title' }, t('history.title')),
+              // The file menu's gesture names the list it opened, IDEA's shape.
+              h('span', { className: 'dshgc-section-title' }, fileHistoryPath === ''
+                ? t('history.title')
+                : t('history.fileTitle', { name: fileBaseName(fileHistoryPath) })),
               h('span', { className: 'dshgc-count' }, t('history.count', { count: commits.length })),
             ),
             loading ? h('div', { className: 'dshgc-loading' }, h('span', { className: 'dshgc-spinner' })) : null,
             error !== '' ? h('div', { className: 'dshgc-history-note dshgc-history-error' }, error) : null,
             !loading && error === '' && commits.length === 0
-              ? h('div', { className: 'dshgc-history-note' }, t('history.empty'))
+              ? h('div', { className: 'dshgc-history-note' }, fileHistoryPath === '' ? t('history.empty') : t('history.fileEmpty'))
               : null,
             ...commits.map((commit, index) => h('div', {
               key: commit.hash,
@@ -4382,6 +4756,7 @@ window.__ModuleLoader__.load({
           // With an external seat the panel's file rows open their diff on the
           // double click; a plain click only marks the row.
           openOnDblClick: openOnDblClick === true && externalDiff === true,
+          pathFilter: historyPathFilter,
           onAction: typeof runHistoryAction === 'function' && detached !== true
             ? id => { runHistoryAction(id, { hash: detail.hash }) }
             : undefined,
@@ -4474,15 +4849,96 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * The menu a file row opens on right click. It borrows the commit menu's
+     * shape and styling; only which entries the file's status leaves standing
+     * differs.
+     * @param {object} view - `t`, `menu`, `busy`, `menuRef`, `onAction`.
+     * @param {object} view.menu - the right-clicked file and the pointer point.
+     * @param {function} view.t - translate this plugin's dictionary.
+     * @param {boolean} view.busy - whether an operation is already running.
+     * @param {object} view.menuRef - React ref for the menu box.
+     * @param {(id: string) => void} view.onAction - runs one entry.
+     * @returns {React.ReactNode} the menu.
+     */
+    function renderFileMenu({ t, menu, busy, menuRef, onAction }) {
+      const rowFor = (item) => h('button', {
+        key: item.id,
+        type: 'button',
+        role: 'menuitem',
+        className: `dshgc-branch-op dshgc-commit-menu-item${item.danger === true ? ' dshgc-branch-op-danger' : ''}`,
+        disabled: busy === true,
+        onClick: () => { onAction(item.id) },
+      }, item.label)
+      const children = []
+      fileMenuGroups(menu.file, t).forEach((group, index) => {
+        if (index > 0) {
+          children.push(h('div', { key: `sep${index}`, className: 'dshgc-commit-menu-sep', role: 'separator' }))
+        }
+        for (const item of group) children.push(rowFor(item))
+      })
+      return h('div', {
+        className: 'dshgc-commit-menu dshgc-file-menu',
+        role: 'menu',
+        'aria-label': t('file.menu'),
+        tabIndex: -1,
+        ref: menuRef,
+        style: { left: `${menu.x}px`, top: `${menu.y}px` },
+        onContextMenu: event => { event.preventDefault() },
+      }, ...children)
+    }
+
+    /**
+     * The confirmation a destructive file action puts in front of the user:
+     * what it costs, which paths it names, and the two ways out. Rollback,
+     * unstage and delete read differently, so each says its own sentence.
+     * @param {object} view - `t`, `target`, `onCancel`, `onConfirm`.
+     * @param {function} view.t - translate this plugin's dictionary.
+     * @param {{ paths: Array<string>, action: string }} view.target - the pending operation.
+     * @param {function} view.onCancel - close the dialog.
+     * @param {function} view.onConfirm - run it.
+     * @returns {React.ReactNode} the modal.
+     */
+    function renderFileConfirm({ t, target, onCancel, onConfirm }) {
+      const copy = target?.action === 'delete'
+        ? { title: 'delete.title', body: 'delete.body', confirm: 'delete.confirm' }
+        : (target?.action === 'unstage'
+          ? { title: 'unstage.title', body: 'unstage.body', confirm: 'unstage.confirm' }
+          : { title: 'rollback.title', body: 'rollback.body', confirm: 'rollback.confirm' })
+      const paths = Array.isArray(target?.paths) ? target.paths : []
+      return h('div', {
+        className: 'dshgc-modal-mask',
+        role: 'dialog',
+        'aria-modal': true,
+        'aria-label': t(copy.title),
+        onClick: onCancel,
+        onKeyDown: event => { if (event.key === 'Escape') onCancel() },
+      },
+        h('div', { className: 'dshgc-modal', onClick: event => event.stopPropagation() },
+          h('div', { className: 'dshgc-modal-title' }, t(copy.title)),
+          h('div', { className: 'dshgc-modal-body' }, t(copy.body, { count: paths.length })),
+          h('ul', { className: 'dshgc-modal-list' },
+            paths.slice(0, 12).map(path => h('li', { key: path }, path)),
+            paths.length > 12 ? h('li', { className: 'dshgc-modal-more' }, `… +${paths.length - 12}`) : null,
+          ),
+          h('div', { className: 'dshgc-modal-actions' },
+            h('button', { type: 'button', className: 'dshgc-secondary', onClick: onCancel }, t('rollback.cancel')),
+            h('button', { type: 'button', className: 'dshgc-danger', onClick: onConfirm }, t(copy.confirm)),
+          ),
+        ),
+      )
+    }
+
+    /**
      * One commit's message and changed files, shared by the history view's
      * right column and the external diff tab.
      * @param {object} view - detail payload, translator, and file opener.
      * @param {object} view.detail - the Host's `show` answer.
      * @param {function} view.t - translate this plugin's dictionary.
      * @param {(entry: object) => void} view.onOpenFile - open one changed file.
+     * @param {string} [view.pathFilter] - history file filter to highlight.
      * @returns {React.ReactNode} the detail block.
      */
-    function renderCommitDetail({ detail, t, onOpenFile, onAction, openOnDblClick }) {
+    function renderCommitDetail({ detail, t, onOpenFile, onAction, openOnDblClick, pathFilter = '' }) {
       const detailFiles = Array.isArray(detail.files) ? detail.files : []
       return h('div', { className: 'dshgc-commitdetail' },
         h('div', { className: 'dshgc-commitdetail-head' },
@@ -4523,7 +4979,12 @@ window.__ModuleLoader__.load({
                 + (openOnDblClick === true ? ` · ${t('commitfile.dblHint')}` : ''),
             },
               h('span', { className: `dshgc-code dshgc-code-${kind}`, title: statusLabel(kind, t), 'aria-hidden': 'true' }, statusCode({ kind })),
-              h('span', { className: 'dshgc-path' }, entry.path),
+              // One wrapper keeps the ellipsis working when a match is cut off.
+              h('span', { className: 'dshgc-path' },
+                h('span', { className: 'dshgc-path-name' },
+                  ...pathMatchParts(entry.path, pathFilter).map((part, index) => (part.hit
+                    ? h('span', { key: index, className: 'dshgc-path-hit' }, part.text)
+                    : part.text)))),
             )
           }),
         ),
@@ -6458,6 +6919,10 @@ window.__ModuleLoader__.load({
 .dshgc-path{display:flex;align-items:center;gap:6px;min-width:0;flex:1}
 .dshgc-path-dir{color:var(--dsw-alias-label-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none;max-width:55%}
 .dshgc-path-name{color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;min-width:0}
+/* The part of a committed path that the history file filter matched. The tint
+   carries the signal (same shape as the word-level diff marks), the weight and
+   the untouched label colour keep it readable on top of it. */
+.dshgc-path-hit{font-weight:700;border-radius:3px;padding:0 2px;background:rgba(0,122,255,.3);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 34%,transparent)}
 .dshgc-partial{flex:none;padding:0 6px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-state-warn-primary);font-size:10px;white-space:nowrap}
 .dshgc-touched{flex:none;padding:0 6px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-tertiary);font-size:10px;white-space:nowrap}
 .dshgc-stat{flex:none;display:flex;gap:5px;font-family:var(--dsh-font-family-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:11px}

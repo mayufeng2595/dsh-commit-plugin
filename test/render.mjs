@@ -56,6 +56,8 @@ function loadHelpers() {
     'renderPreview', 'renderLines', 'hasWorkingTreeContent', 'renderBody', 'renderHistory', 'graphRows', 'graphCell', 'GitCommitSettingsCard',
     'renderCommitDetail', 'renderCommitMenu', 'diffPlacementOptions', 'panelPlacementOptions', 'renderSeatSwitcher', 'sendDiffToSeat',
     'opensDiffOnDblClick',
+    'fileBaseName', 'absolutePath', 'fileMenuGroups', 'menuPlacement', 'renderFileMenu', 'renderFileConfirm',
+    'pathMatchParts',
     'diffFloatRect', 'floatSized', 'markFloatSized', 'findDiffTabRecord', 'seatSessionId',
     'diffText', 'changeBlocks', 'renderBridge',
     'BranchIcon', 'PullIcon', 'PushIcon', 'RemoteIcon', 'HistoryIcon', 'TagIcon', 'PlusIcon', 'MinusIcon',
@@ -232,6 +234,91 @@ assert.equal(rowButtons[0].props.onDoubleClick, undefined, 'inline rows need no 
 assert.equal(String(rowButtons[1].props.title).includes('list.dblHint'), false, 'no double-click hint inline')
 previewCalls.length = 0
 singleCalls.length = 0
+
+// ---- 3b. the file row's context menu ----
+const fileMenuCalls = []
+const fileMenuActions = []
+const stagedNew = { ...files[0], index: 'A', worktree: '.', kind: 'added' }
+const conflicted = { ...files[0], index: 'U', worktree: 'U', kind: 'conflict' }
+
+/**
+ * The working-tree list with one file's menu open.
+ * @param {object} file - the right-clicked status entry.
+ * @param {object} [extra] - view fields to override.
+ * @returns {object} the rendered body.
+ */
+function fileMenuView(file, extra = {}) {
+  return ui.renderBody({
+    ...baseView,
+    onFileMenu: (entry, event) => { fileMenuCalls.push([entry.path, event.clientX, event.clientY]) },
+    onFileMenuAction: id => { fileMenuActions.push(id) },
+    fileMenu: { file, x: 40, y: 60 },
+    fileMenuRef: { current: null },
+    fileMenuBusy: false,
+    ...extra,
+  })
+}
+
+/** The menu box inside a rendered body. */
+const fileMenuOf = tree => elements(tree, 'div').find(node => String(node.props.className).includes('dshgc-file-menu'))
+/** The labels one rendered menu carries, in order. */
+const fileMenuLabels = tree => elements(fileMenuOf(tree), 'button').map(node => node.children[0])
+
+assert.deepEqual(fileMenuLabels(fileMenuView(files[0])),
+  ['file.copyName', 'file.copyPath', 'file.rollback', 'file.history'], 'a changed file rolls back and reads its history')
+assert.deepEqual(fileMenuLabels(fileMenuView(files[1])),
+  ['file.copyName', 'file.copyPath', 'file.delete', 'file.ignore'], 'a new file is deleted or ignored, never rolled back')
+assert.deepEqual(fileMenuLabels(fileMenuView(stagedNew)),
+  ['file.copyName', 'file.copyPath', 'file.rollback', 'file.delete', 'file.history'], 'a staged new file offers both ways out')
+assert.deepEqual(fileMenuLabels(fileMenuView(conflicted)),
+  ['file.copyName', 'file.copyPath', 'file.history'], 'a conflicted file waits for git, not for the panel')
+// Copy first, then the file's own fate, then the history: three groups.
+assert.equal(elements(fileMenuOf(fileMenuView(stagedNew)), 'div')
+  .filter(node => node.props.className === 'dshgc-commit-menu-sep').length, 2)
+assert.equal(fileMenuOf(fileMenuView(files[0])).props['aria-label'], 'file.menu')
+assert.deepEqual(fileMenuOf(fileMenuView(files[0])).props.style, { left: '40px', top: '60px' }, 'the menu opens at the pointer')
+elements(fileMenuOf(fileMenuView(files[1])), 'button').forEach(button => button.props.onClick())
+assert.deepEqual(fileMenuActions, ['copyName', 'copyPath', 'delete', 'ignore'], 'each entry runs its own operation')
+fileMenuActions.length = 0
+assert.deepEqual(elements(fileMenuOf(fileMenuView(files[0], { fileMenuBusy: true })), 'button').map(node => node.props.disabled),
+  [true, true, true, true], 'a running operation disables the entries')
+// Without a right-click state the list draws no menu, but every row answers one.
+const plainRows = elements(ui.renderBody({
+  ...baseView,
+  onFileMenu: (entry, event) => { fileMenuCalls.push([entry.path, event.clientX, event.clientY]) },
+}), 'div').filter(node => String(node.props.className).includes('dshgc-row '))
+assert.equal(plainRows.length, 2, 'one menu handler per file row')
+plainRows[1].props.onContextMenu({ preventDefault: () => {}, clientX: 12, clientY: 34 })
+assert.deepEqual(fileMenuCalls, [['docs/readme.md', 12, 34]], 'the right click names the row and the pointer')
+assert.equal(elements(ui.renderBody(baseView), 'div').some(node => String(node.props.className).includes('dshgc-file-menu')), false,
+  'and no menu is drawn without a right click')
+const groupedRows = elements(fileMenuView(files[0], { groupByDir: true }), 'div')
+  .filter(node => String(node.props.className).includes('dshgc-row '))
+assert.equal(typeof groupedRows[0].props.onContextMenu, 'function', 'a grouped row opens the same menu')
+
+// The copied path is the one on disk: the root the Host reported, in its own
+// separators, with the file's slashes converted.
+assert.equal(ui.absolutePath('/repo', 'src/app.ts'), '/repo/src/app.ts')
+assert.equal(ui.absolutePath('/repo/', './src/app.ts'), '/repo/src/app.ts')
+assert.equal(ui.absolutePath('C:\\Users\\me\\repo', 'src/app.ts'), 'C:\\Users\\me\\repo\\src\\app.ts')
+assert.equal(ui.absolutePath('', 'src/app.ts'), 'src/app.ts', 'no root is not a crash')
+assert.equal(ui.fileBaseName('src/designer/App.vue'), 'App.vue')
+assert.equal(ui.fileBaseName('README.md'), 'README.md')
+
+// Both floating menus clamp to the same box: the pointer is a wish, the body
+// is the rule.
+assert.deepEqual(ui.menuPlacement(
+  { x: 120, y: 200 },
+  { left: 0, top: 100, right: 1000, bottom: 760 },
+  { left: 0, top: 0 },
+  { width: 200, height: 120 },
+), { left: 120, top: 200 }, 'a pointer with room keeps the menu where it landed')
+assert.deepEqual(ui.menuPlacement(
+  { x: 980, y: 700 },
+  { left: 0, top: 100, right: 1000, bottom: 760 },
+  { left: 0, top: 0 },
+  { width: 200, height: 120 },
+), { left: 792, top: 632 }, 'a pointer near the foot folds the menu back inside')
 
 // ---- 4. the tracked preview is two independently scrollable versions ----
 const diffBox = elements(tree, 'div').filter(node => node.props.className === 'dshgc-diff-box')
@@ -1182,6 +1269,63 @@ const emptyHistory = ui.renderHistory({ ...historyView, history: { loading: fals
 assert.ok(elements(emptyHistory, 'div').some(node => node.children[0] === 'history.empty'))
 assert.ok(elements(emptyHistory, 'div').some(node => node.children[0] === 'history.hint'))
 
+// One file's history names itself, and says so when no commit touched it.
+const fileHistory = ui.renderHistory({ ...historyView, fileHistoryPath: 'src/app.ts' })
+assert.ok(elements(fileHistory, 'span').some(node => node.props.className === 'dshgc-section-title'
+  && node.children[0] === 'history.fileTitle'), 'the list says which file it filtered to')
+const emptyFileHistory = ui.renderHistory({
+  ...historyView,
+  fileHistoryPath: 'src/app.ts',
+  history: { loading: false, error: '', commits: [], hasMore: false },
+  commitDetail: null,
+})
+assert.ok(elements(emptyFileHistory, 'div').some(node => node.children[0] === 'history.fileEmpty'),
+  'a file no commit has touched reads as an empty history, not an error')
+
+// The filter the panel actually queried with is the one the detail marks, so
+// the row that pulled a commit into the list is the row the eye finds first.
+const filteredHistory = ui.renderHistory({ ...historyView, historyPathFilter: 'src/app' })
+assert.deepEqual(elements(filteredHistory, 'span').filter(node => node.props.className === 'dshgc-path-hit')
+  .map(node => node.children[0]), ['src/app'])
+assert.deepEqual(elements(fileHistory, 'span').filter(node => node.props.className === 'dshgc-path-hit'), [],
+  'the file-history title alone does not mark the list; the applied filter does')
+
+// The panel, not the view, owns the filter state, so the wiring through
+// renderBody is what decides whether a mark ever reaches the screen.
+assert.deepEqual(elements(ui.renderBody({ ...historyView, historyPathFilter: 'src/app' }), 'span')
+  .filter(node => node.props.className === 'dshgc-path-hit').map(node => node.children[0]), ['src/app'],
+  'renderBody hands the applied path filter to the commit detail')
+
+// The three destructive gestures share one dialog and say three different
+// things about what they cost.
+const confirmCalls = []
+/**
+ * The confirmation as the panel draws it.
+ * @param {string} action - rollback | unstage | delete.
+ * @returns {object} the rendered modal.
+ */
+const confirmOf = action => ui.renderFileConfirm({
+  t,
+  target: { paths: ['src/app.ts'], action },
+  onCancel: () => { confirmCalls.push('cancel') },
+  onConfirm: () => { confirmCalls.push('confirm') },
+})
+assert.deepEqual(elements(confirmOf('delete'), 'div')
+  .filter(node => ['dshgc-modal-title', 'dshgc-modal-body'].includes(node.props.className))
+  .map(node => node.children[0]), ['delete.title', 'delete.body'])
+assert.deepEqual(elements(confirmOf('unstage'), 'div')
+  .filter(node => ['dshgc-modal-title', 'dshgc-modal-body'].includes(node.props.className))
+  .map(node => node.children[0]), ['unstage.title', 'unstage.body'])
+assert.deepEqual(elements(confirmOf('rollback'), 'div')
+  .filter(node => ['dshgc-modal-title', 'dshgc-modal-body'].includes(node.props.className))
+  .map(node => node.children[0]), ['rollback.title', 'rollback.body'])
+const confirmButtons = elements(confirmOf('delete'), 'button')
+confirmButtons[1].props.onClick()
+confirmButtons[0].props.onClick()
+assert.deepEqual(confirmCalls, ['confirm', 'cancel'], 'the dialog offers the two ways out')
+assert.equal(elements(confirmOf('delete'), 'button')[1].children[0], 'delete.confirm')
+assert.equal(elements(confirmOf('unstage'), 'button')[1].children[0], 'unstage.confirm')
+
 // The history stays reachable with a clean working tree: renderBody routes to
 // it before the clean empty state.
 const cleanHistory = ui.renderBody({
@@ -1376,6 +1520,29 @@ assert.deepEqual(actionCalls, ['cherryPick', 'reset'])
 // Without the callback (the external tab, or a detached HEAD) they are absent.
 assert.deepEqual(elements(detailTree, 'button').filter(node => String(node.props.className) === 'dshgc-secondary'), [],
   'the shared detail block shows no actions unless the view wires them')
+
+// A filtered log lists every file the touched commit changed, so the matched
+// run of the path is what explains why the row belongs in the list at all.
+assert.deepEqual(ui.pathMatchParts('src/app.ts', ''), [{ text: 'src/app.ts', hit: false }])
+assert.deepEqual(ui.pathMatchParts('src/app.ts', 'app'), [
+  { text: 'src/', hit: false }, { text: 'app', hit: true }, { text: '.ts', hit: false },
+])
+assert.deepEqual(ui.pathMatchParts('src/App.ts', 'src/app'), [
+  { text: 'src/App', hit: true }, { text: '.ts', hit: false },
+], 'the filter matches whatever case it was typed in')
+assert.deepEqual(ui.pathMatchParts('docs/new.md', 'src/'), [{ text: 'docs/new.md', hit: false }])
+assert.deepEqual(ui.pathMatchParts('gone.txt', '   '), [{ text: 'gone.txt', hit: false }])
+
+const filteredDetail = ui.renderCommitDetail({
+  detail: historyDetail.data, t, onOpenFile: () => {}, pathFilter: 'src/app',
+})
+assert.deepEqual(elements(filteredDetail, 'span').filter(node => node.props.className === 'dshgc-path-hit')
+  .map(node => node.children[0]), ['src/app'], 'only the matching part of one path is marked')
+assert.deepEqual(elements(detailTree, 'span').filter(node => node.props.className === 'dshgc-path-hit'), [],
+  'an unfiltered commit detail marks nothing')
+assert.deepEqual(elements(detailTree, 'span').filter(node => node.props.className === 'dshgc-path-name')
+  .map(node => node.children[0]), ['src/app.ts', 'docs/new.md', 'gone.txt', 'renamed.txt'],
+'the whole path still reaches the row')
 
 // sendDiffToSeat opens the diff's resource address with the payload and the
 // native destination: one tab per session, docked or floating, never a copy.

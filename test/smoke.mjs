@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, basename } from 'node:path'
@@ -146,6 +146,35 @@ assert.deepEqual(rolledTracked.rolledBack, ['b.txt'])
 assert.equal(rolledTracked.status.files.length, 0)
 assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: dir, encoding: 'utf8' }), '')
 assert.equal(await (await import('node:fs/promises')).readFile(join(dir, 'b.txt'), 'utf8'), 'bee\n')
+
+// The file menu's other two gestures: a staged new file goes back to
+// untracked with its text intact, and `.gitignore` gains a path once only.
+await writeFile(join(dir, 'e.txt'), 'see\n')
+git(['add', 'e.txt'])
+const unstaged = await call('unstage', { cwd: dir, paths: ['e.txt'] })
+assert.deepEqual(unstaged.unstaged, ['e.txt'])
+assert.equal(unstaged.status.files.find(file => file.path === 'e.txt').kind, 'untracked')
+assert.equal(await readFile(join(dir, 'e.txt'), 'utf8'), 'see\n', 'the disk keeps what the index forgot')
+const ignored = await call('gitignore', { cwd: dir, path: 'e.txt' })
+assert.equal(ignored.added, true)
+assert.equal(await readFile(join(dir, '.gitignore'), 'utf8'), 'e.txt\n')
+assert.ok(!ignored.status.files.some(file => file.path === 'e.txt'), 'the ignored file leaves the list')
+const ignoredAgain = await call('gitignore', { cwd: dir, path: 'e.txt' })
+assert.equal(ignoredAgain.added, false, 'a second ask writes nothing')
+assert.equal(await readFile(join(dir, '.gitignore'), 'utf8'), 'e.txt\n')
+// A name git would otherwise read as syntax still lands as a literal path.
+await writeFile(join(dir, 'f g.txt'), 'eff\n')
+const spaced = await call('gitignore', { cwd: dir, path: 'f g.txt' })
+assert.equal(spaced.pattern, 'f\\ g.txt')
+assert.ok(!spaced.status.files.some(file => file.path === 'f g.txt'), 'git honours the escaped line')
+// Nothing staged is not a silent success: the panel has to be told.
+const unstageNothing = await fetch(`${origin}/dsh-git-commit/api/unstage`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ cwd: dir, paths: ['a.txt'] }),
+})
+assert.equal(unstageNothing.status, 400)
+console.log('unstage with nothing staged ->', (await unstageNothing.json()).error)
 
 // `placement` is the row Config the browser half needs but never sees, so the
 // `config` route is the only way it travels. Omitted means the tab seat.

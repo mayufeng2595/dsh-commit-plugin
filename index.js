@@ -235,6 +235,10 @@ async function handleRequest(req, res, settings, touchedBySession, ctx) {
       data = await writeTextOf(payload.cwd, payload.path, payload.content, settings)
     } else if (method === 'rollback') {
       data = await rollbackOf(payload.cwd, payload.sessionId, payload.paths, settings, touchedBySession)
+    } else if (method === 'unstage') {
+      data = await unstageOf(payload.cwd, payload.sessionId, payload.paths, settings, touchedBySession)
+    } else if (method === 'gitignore') {
+      data = await gitignoreOf(payload.cwd, payload.sessionId, payload.path, settings, touchedBySession)
     } else if (method === 'branches') {
       data = await branchesOf(payload.cwd, settings)
     } else if (method === 'fetch') {
@@ -2033,6 +2037,100 @@ async function rollbackOf(cwd, sessionId, paths, settings, touchedBySession) {
   }
   const status = await statusOf(root, sessionId, settings, touchedBySession)
   return { rolledBack: entries.map(entry => entry.path), status }
+}
+
+/**
+ * Take the selected paths out of the index and leave the working tree alone: a
+ * staged new file goes back to untracked, a staged edit keeps its text.
+ * @param {unknown} cwd - project directory.
+ * @param {unknown} sessionId - Session identity for the fresh status.
+ * @param {unknown} paths - repository-relative selection.
+ * @param {object} settings - normalized row configuration.
+ * @param {Map<string, Set<string>>} touchedBySession - session-touched paths.
+ * @returns {Promise<object>} unstage payload with a fresh status.
+ */
+async function unstageOf(cwd, sessionId, paths, settings, touchedBySession) {
+  const root = await repoRoot(cwd, settings)
+  if (!Array.isArray(paths) || paths.length === 0) {
+    throw new ApiError('bad-request', 'paths are required')
+  }
+  const statusResult = await runGit(root, ['status', '--porcelain=v2', '-z', '--untracked-files=all'], undefined, settings)
+  if (statusResult.code !== 0) {
+    throw new ApiError('git-failed', statusResult.stderr || 'git status failed', 500)
+  }
+  const allowed = new Map()
+  for (const entry of parseStatus(statusResult.stdout).files) {
+    allowed.set(entry.path, entry)
+    if (entry.origPath !== null) allowed.set(entry.origPath, entry)
+  }
+  const targets = []
+  for (const raw of paths) {
+    const relativePath = safeRelative(root, raw)
+    const entry = allowed.get(relativePath)
+    if (entry === undefined || entry.index === '.' || entry.index === '?') {
+      throw new ApiError('nothing-staged', `"${relativePath}" has nothing staged to take back`)
+    }
+    if (entry.index === 'U' || entry.worktree === 'U') {
+      throw new ApiError('unresolved-conflict', `resolve "${relativePath}" with git first`)
+    }
+    for (const path of entry.origPath === null ? [entry.path] : [entry.origPath, entry.path]) {
+      if (!targets.includes(path)) targets.push(path)
+    }
+  }
+  const result = await runGit(root, ['restore', '--staged', '--', ...targets], undefined, settings)
+  if (result.code !== 0) {
+    throw new ApiError('unstage-failed', result.stderr || 'git restore failed', 500)
+  }
+  const status = await statusOf(root, sessionId, settings, touchedBySession)
+  return { unstaged: targets, status }
+}
+
+/** Characters a `.gitignore` line reads as syntax rather than as a name. */
+const GITIGNORE_ESCAPE = /[\\*?[\]#! ]/g
+
+/**
+ * Write one path so a `.gitignore` matches it literally.
+ * @param {string} path - repository-relative path with forward slashes.
+ * @returns {string} the escaped pattern.
+ */
+function gitignorePattern(path) {
+  return path.replace(GITIGNORE_ESCAPE, character => `\\${character}`)
+}
+
+/**
+ * Append one path to the repository's own `.gitignore`, creating the file when
+ * the project has none. A path the file already lists is left as it is.
+ * @param {unknown} cwd - project directory.
+ * @param {unknown} sessionId - Session identity for the fresh status.
+ * @param {unknown} path - repository-relative path.
+ * @param {object} settings - normalized row configuration.
+ * @param {Map<string, Set<string>>} touchedBySession - session-touched paths.
+ * @returns {Promise<object>} the pattern, whether it was added, and a fresh status.
+ */
+async function gitignoreOf(cwd, sessionId, path, settings, touchedBySession) {
+  const root = await repoRoot(cwd, settings)
+  const relativePath = safeRelative(root, path)
+  const pattern = gitignorePattern(relativePath)
+  const file = join(root, '.gitignore')
+  let text = ''
+  try {
+    text = await readFile(file, 'utf8')
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      throw new ApiError('gitignore-failed', `cannot read .gitignore: ${messageOf(error)}`, 500)
+    }
+  }
+  const listed = text.split('\n').some(line => line.trim() === pattern || line.trim() === `${pattern}/`)
+  if (!listed) {
+    const next = text === '' || text.endsWith('\n') ? `${text}${pattern}\n` : `${text}\n${pattern}\n`
+    try {
+      await writeFile(file, next, 'utf8')
+    } catch (error) {
+      throw new ApiError('gitignore-failed', `cannot write .gitignore: ${messageOf(error)}`, 500)
+    }
+  }
+  const status = await statusOf(root, sessionId, settings, touchedBySession)
+  return { path: relativePath, pattern, added: !listed, status }
 }
 
 /* ============================== branch & sync ============================== */
