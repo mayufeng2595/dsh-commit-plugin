@@ -60,6 +60,7 @@ function loadHelpers() {
     'pathMatchParts',
     'diffFloatRect', 'floatSized', 'markFloatSized', 'findDiffTabRecord', 'seatSessionId',
     'diffText', 'changeBlocks', 'renderBridge',
+    'renderHunkRail', 'hunksPayloadOf',
     'BranchIcon', 'PullIcon', 'PushIcon', 'RemoteIcon', 'HistoryIcon', 'TagIcon', 'PlusIcon', 'MinusIcon',
     'matchesQuery', 'sinceForPreset', 'filterBranches', 'syncActions', 'branchActions', 'findBranch', 'submenuPlacement',
     'renderBranchSubmenu',
@@ -69,6 +70,7 @@ function loadHelpers() {
     'CloseIcon',
     'SeatInlineIcon', 'SeatSidebarIcon', 'SeatFloatIcon',
     'KeyIcon', 'authBlocked', 'errorText',
+    'readMessageHistory', 'pushMessageHistory', 'renderMsgHistoryMenu',
   ]
   const body = names.map(extractFunction).join('\n\n')
   const factory = new Function('h', 'React', 'CSS', `
@@ -85,6 +87,8 @@ const icon = (paths, size) => h('svg', { width: size ?? 15, height: size ?? 15, 
 // The module constants and the browser face the diff-seat helpers read.
 const DIFF_TAB_ID = 'git-commit-diff'
 const FLOAT_SIZED_KEY = 'dsh-git-commit.float-sized.v1'
+const MSG_HISTORY_KEY = 'dsh-git-commit.msg-history.v1.'
+const MSG_HISTORY_LIMIT = 20
 const diffSeatReports = new Map()
 const window = {
   innerWidth: 1440,
@@ -418,6 +422,30 @@ assert.deepEqual(
 )
 assert.deepEqual(ui.changeBlocks(trackedPreview.rows), [{ start: 2, end: 3 }], 'hunk and context rows are not changes')
 assert.equal(ui.renderBridge([]), null, 'a file with no changes draws no connector')
+
+// ---- 5b. block-level partial commit ----
+// Two `-U0` hunks the host found for the open file, mapped onto the pane's row runs.
+const railBlocks = [
+  { id: 0, oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, header: '@@ -1 +1 @@', selectable: true },
+  { id: 1, oldStart: 9, oldLines: 1, newStart: 9, newLines: 1, header: '@@ -9 +9 @@', selectable: true },
+]
+const railRows = [{ start: 2, end: 2 }, { start: 9, end: 9 }]
+const railNode = ui.renderHunkRail({ blocks: railBlocks, rowBlocks: railRows, off: new Set([1]), onToggle: () => {}, t, path: 'src/app.ts' })
+const railBoxes = elements(railNode, 'input')
+assert.equal(railBoxes.length, 2, 'one checkbox per change block')
+assert.deepEqual(railBoxes.map(box => box.props.checked), [true, false], 'the ticked-out block reads unchecked')
+assert.deepEqual(railBoxes.map(box => box.props.style.top), ['37px', '163px'], 'each box floats at its block\'s first row')
+assert.equal(ui.renderHunkRail({ blocks: [railBlocks[0]], rowBlocks: [railRows[0]], onToggle: () => {}, t, path: 'x' }), null, 'a single block leaves nothing to choose')
+assert.equal(ui.renderHunkRail({ blocks: railBlocks, rowBlocks: railRows, onToggle: undefined, t, path: 'x' }), null, 'without a handler the rail hides')
+assert.equal(ui.renderHunkRail({ blocks: railBlocks, rowBlocks: [railRows[0]], onToggle: () => {}, t, path: 'x' }), null, 'a block/row count mismatch hides the rail rather than guessing')
+
+const railPreview = { path: 'src/app.ts', blocks: railBlocks }
+const railSelected = [{ path: 'src/app.ts' }]
+assert.deepEqual(ui.hunksPayloadOf(railPreview, new Map(), railSelected), [], 'no exclusions means a whole-file commit')
+assert.deepEqual(ui.hunksPayloadOf(railPreview, new Map([['src/app.ts', new Set([1])]]), railSelected), [{ path: 'src/app.ts', ids: [0] }], 'ticking out one block keeps the other')
+assert.deepEqual(ui.hunksPayloadOf(railPreview, new Map([['src/app.ts', new Set([0, 1])]]), railSelected), [{ path: 'src/app.ts', ids: [] }], 'ticking out every block sends an empty set')
+assert.deepEqual(ui.hunksPayloadOf({ path: 'src/app.ts', blocks: [railBlocks[0]] }, new Map([['src/app.ts', new Set([0])]]), railSelected), [], 'a one-block file is never cut by block')
+assert.deepEqual(ui.hunksPayloadOf(railPreview, new Map([['src/app.ts', new Set([1])]]), []), [], 'an unselected file carries no block payload')
 
 // Both panes hold exactly one row per diff row, empty slots included: that is
 // what keeps the two versions level, so a placeholder cannot collapse to 0px.
@@ -1629,6 +1657,48 @@ assert.equal(ui.sendDiffToSeat(unreported, diffAddress, seatParams, true), true)
 assert.equal(unreported.calls[0][2].destination, 'sidebar')
 assert.equal(unreported.calls[1][0], 'float')
 assert.ok(unreported.calls[1][2].width >= 560, 'a report-less docked tab floats at the comfortable size')
+
+// ---- recent commit-message history: store per project, cap, backfill ----
+{
+  const project = '/repo/notes'
+  const historyKey = `dsh-git-commit.msg-history.v1.${project}`
+  assert.deepEqual(ui.readMessageHistory(project), [], 'a project starts with no remembered messages')
+  ui.pushMessageHistory(project, '  feat: first  ')
+  ui.pushMessageHistory(project, 'fix: second')
+  assert.deepEqual(ui.readMessageHistory(project), ['fix: second', 'feat: first'], 'the newest message leads')
+  assert.deepEqual(JSON.parse(ui.window.localStorage.getItem(historyKey)), ['fix: second', 'feat: first'],
+    'the list is stored as plain JSON under the project key')
+  ui.pushMessageHistory(project, 'feat: first')
+  assert.deepEqual(ui.readMessageHistory(project), ['feat: first', 'fix: second'],
+    'reusing a message moves it to the front instead of saving a second copy')
+  ui.pushMessageHistory(project, '   ')
+  ui.pushMessageHistory(project, null)
+  assert.deepEqual(ui.readMessageHistory(project), ['feat: first', 'fix: second'],
+    'an amend that kept the old message stores nothing new')
+  for (let index = 0; index < 30; index += 1) ui.pushMessageHistory(project, `chore: change ${index}`)
+  const capped = ui.readMessageHistory(project)
+  assert.equal(capped.length, 20, 'one project remembers at most twenty messages')
+  assert.equal(capped[0], 'chore: change 29', 'the latest commit is still at the top')
+  assert.ok(!capped.includes('feat: first'), 'the oldest messages fall off the bottom')
+  ui.pushMessageHistory('/repo/other', 'docs: elsewhere')
+  assert.deepEqual(ui.readMessageHistory('/repo/other'), ['docs: elsewhere'], 'each project keeps its own list')
+  assert.equal(ui.readMessageHistory(project).length, 20, 'a second project does not disturb the first')
+  assert.deepEqual(ui.readMessageHistory(''), [], 'no project directory means no history')
+  ui.window.localStorage.setItem(historyKey, 'not json')
+  assert.deepEqual(ui.readMessageHistory(project), [], 'a damaged entry is ignored rather than thrown')
+
+  const picked = []
+  const menu = ui.renderMsgHistoryMenu({ t: key => key, items: ['fix: second', 'feat: first'], onPick: text => picked.push(text) })
+  assert.ok(String(menu.props.className).includes('dshgc-msg-menu'), 'the dropdown is the panel menu shape')
+  const menuItems = elements(menu, 'button')
+  assert.deepEqual(menuItems.map(node => node.children[0]), ['fix: second', 'feat: first'], 'rows list newest first')
+  menuItems[1].props.onClick()
+  assert.deepEqual(picked, ['feat: first'], 'picking a row backfills exactly that message')
+  const empty = ui.renderMsgHistoryMenu({ t: key => key, items: [], onPick: () => {} })
+  assert.deepEqual(elements(empty, 'button'), [], 'an empty list offers nothing to click')
+  assert.ok(collect(empty, node => String(node.props.className ?? '').includes('dshgc-msg-history-empty')).length === 1,
+    'an empty list says so instead of showing a blank box')
+}
 
 // Every label the view asks for has to exist in both dictionaries, or an
 // English panel would fall back to Chinese text (or to the raw key).

@@ -1015,6 +1015,26 @@ console.log('SMOKE9 OK')
   assert.equal(headA('%s'), 'first fixed')
   assert.equal(headA('%T'), beforeNoop, 'the tree survived the rewrite unchanged')
 
+  // A dirty tree must not ride along: an amend that names no files rewrites the
+  // message alone, and every unchecked change stays exactly where it is.
+  await writeFile(join(dirA, 'c.txt'), 'cee edited\n')
+  await writeFile(join(dirA, 'e.txt'), 'eee\n')
+  const beforeMessageOnly = headA('%T')
+  const messageOnly = await apiA('commit', { cwd: dirA, message: 'message only', paths: [], amend: true })
+  assert.equal(headA('%s'), 'message only', 'the last commit was rewritten')
+  assert.equal(headA('%T'), beforeMessageOnly, 'no unchecked change folded into it')
+  assert.deepEqual(messageOnly.commit.files, [], 'the amended commit names no files')
+  assert.deepEqual(
+    runA(['status', '--porcelain']).split('\n').filter(Boolean).map(line => line.trim()).sort(),
+    ['?? e.txt', 'M c.txt'],
+    'the edit and the untracked file stayed out of the commit',
+  )
+
+  // The same empty list without an amend still means "commit everything", which
+  // is how the agent tool commits when it names no paths.
+  await apiA('commit', { cwd: dirA, message: 'everything', paths: [] })
+  assert.equal(runA(['status', '--porcelain']).trim(), '', 'the plain fallback still swept the tree')
+
   // A plain commit with an empty message is still refused.
   await writeFile(join(dirA, 'd.txt'), 'dee\n')
   assert.equal((await failsA('commit', { cwd: dirA, message: '', paths: ['d.txt'] })).code, 'empty-message')
@@ -1297,3 +1317,232 @@ console.log('SMOKE9 OK')
   serverA.close()
 }
 console.log('SMOKE10 OK')
+
+// Eleventh scenario: AI commit-message generation. The panel reads the model
+// through the host `llm` service, which this plugin never imports, so the fake
+// here is only the two methods the code calls: `stream` and `resolveModelInfo`.
+{
+  const dirG = await mkdtemp(join(tmpdir(), 'dshgc-generate-'))
+  const runG = args => execFileSync('git', args, { cwd: dirG, encoding: 'utf8' })
+  runG(['init', '-q', '-b', 'main'])
+  runG(['config', 'user.email', 'test@example.com'])
+  runG(['config', 'user.name', 'Test'])
+  await writeFile(join(dirG, 'svc.js'), 'export const load = () => 1\n')
+  runG(['add', '-A'])
+  runG(['commit', '-qm', 'init'])
+  await writeFile(join(dirG, 'svc.js'), 'export const load = () => 2\n')
+
+  let llm = null
+  let captured = null
+  const gCtx = {
+    effect: (fn, label) => { const dispose = fn(); disposers.push([label, dispose]) },
+    on: () => () => {},
+    inject: () => {},
+    logger: { warn: () => {} },
+    get: name => (name === 'llm' ? llm : name === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'p', model: 'm' }) } : undefined),
+    webServer: { register: (registered) => { route = registered; return () => {} } },
+  }
+  apply(gCtx, { agentCommit: 'forbid' })
+  const serverG = createServer((req, res) => { void route.handler(req, res) })
+  await new Promise(resolve => serverG.listen(0, '127.0.0.1', resolve))
+  const originG = `http://127.0.0.1:${String(serverG.address().port)}`
+  /**
+   * Call one method and hand back whichever envelope arrived.
+   * @param {string} method - route suffix.
+   * @param {object} payload - JSON body.
+   * @returns {Promise<{ status: number, body: object }>} response.
+   */
+  const askG = async (method, payload) => {
+    const response = await fetch(`${originG}/dsh-git-commit/api/${method}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    })
+    return { status: response.status, body: await response.json() }
+  }
+  /**
+   * Build an `llm` service whose stream yields the given chunks.
+   * @param {Array<object>} chunks - chunks handed back in order.
+   * @returns {object} a fake service.
+   */
+  const streaming = chunks => ({
+    stream(options) {
+      captured = options
+      return (async function* generate() { for (const chunk of chunks) yield chunk })()
+    },
+  })
+
+  const noLlm = await askG('generate', { cwd: dirG })
+  assert.deepEqual([noLlm.status, noLlm.body.error.code], [503, 'llm-unavailable'],
+    'a deployment without an LLM layer says so plainly')
+
+  llm = streaming([
+    { type: 'text-delta', index: 0, text: '```' },
+    { type: 'text-delta', index: 0, text: '\nfeat: load returns two\n' },
+    { type: 'text-delta', index: 0, text: '```' },
+  ])
+  const ok = await askG('generate', { cwd: dirG, language: 'zh' })
+  console.log('generate ->', JSON.stringify(ok.body.data))
+  assert.equal(ok.status, 200)
+  assert.equal(ok.body.data.message, 'feat: load returns two', 'fences are stripped')
+  assert.equal(ok.body.data.model, 'p/m')
+  assert.match(captured.system, /Conventional Commits/, 'the prompt asks for a conventional subject')
+  assert.ok(captured.messages[0].content[0].text.includes('+export const load = () => 2'), 'the diff reaches the model')
+  assert.ok(captured.messages[0].content[0].text.includes('svc.js'), 'and so does the file list')
+  assert.equal(captured.messages[0].source.kind, 'plugin', 'the message is marked as the plugin\'s own')
+  assert.equal(captured.maxTokens, 512)
+  assert.equal(captured.reasoningEffort, undefined, 'a model with no ladder gets no effort')
+
+  // A model that advertises a ladder is asked for its cheapest setting: one
+  // subject line should not spend the output budget on thinking.
+  llm = {
+    ...streaming([{ type: 'text-delta', index: 0, text: '"fix: quoted answer"' }, { type: 'finish', reason: { kind: 'stop' } }]),
+    resolveModelInfo: async () => ({ reasoning: { efforts: [{ id: 'high' }, { id: 'low' }, { id: 'off' }] } }),
+  }
+  const cheapest = await askG('generate', { cwd: dirG })
+  assert.equal(captured.reasoningEffort, 'off', 'the lowest effort on the ladder is requested')
+  assert.equal(cheapest.body.data.message, 'fix: quoted answer', 'outer quotes come off too')
+
+  llm = streaming([{ type: 'text-delta', index: 0, text: 'feat: never finished' }, { type: 'finish', reason: { kind: 'error' } }])
+  const broken = await askG('generate', { cwd: dirG })
+  assert.deepEqual([broken.status, broken.body.error.code], [502, 'generate-failed'],
+    'a failed stream is reported, not swallowed, because llm.stream does not throw')
+
+  llm = streaming([{ type: 'finish', reason: { kind: 'max-tokens' } }])
+  const empty = await askG('generate', { cwd: dirG })
+  assert.equal(empty.body.error.code, 'generate-failed')
+  assert.match(empty.body.error.message, /budget on thinking/, 'and says the model thought itself dry')
+
+  // Nothing selected that git still reports: the stale path is skipped and the
+  // call has nothing to describe.
+  const nothing = await askG('generate', { cwd: dirG, paths: ['gone.js'] })
+  assert.deepEqual([nothing.status, nothing.body.error.code], [400, 'nothing-to-describe'])
+
+  // An adapter that throws instead of yielding a terminal chunk is still a
+  // clean error, and the abort signal the host sets must reach the stream.
+  llm = {
+    stream(options) {
+      captured = options
+      return (async function* fail() { throw new Error('connection reset by peer') })()
+    },
+  }
+  const thrown = await askG('generate', { cwd: dirG })
+  assert.deepEqual([thrown.status, thrown.body.error.code], [502, 'generate-failed'])
+  assert.match(thrown.body.error.message, /connection reset/, 'the adapter reason survives the hop')
+  assert.ok(captured.signal instanceof AbortSignal, 'the host gives the stream a cancel signal')
+
+  // Once the change set is committed there is nothing left to describe.
+  runG(['status', '--porcelain'])
+  await rm(dirG, { recursive: true, force: true })
+  serverG.close()
+}
+console.log('SMOKE11 OK')
+
+// Twelfth scenario: hunk-level partial commit. The panel ticks one block out of
+// a two-block file; the host must land only that block in the commit, leave the
+// other change in the working tree, and never disturb the user's own index.
+{
+  const dirH = await mkdtemp(join(tmpdir(), 'dshgc-hunks-'))
+  const runH = args => execFileSync('git', args, { cwd: dirH, encoding: 'utf8' })
+  runH(['init', '-q', '-b', 'main'])
+  runH(['config', 'user.email', 'test@example.com'])
+  runH(['config', 'user.name', 'Test'])
+  const baseLines = []
+  for (let index = 1; index <= 12; index += 1) baseLines.push(`line ${String(index)}`)
+  await writeFile(join(dirH, 'wide.txt'), `${baseLines.join('\n')}\n`)
+  await writeFile(join(dirH, 'ren.txt'), 'rename me\n')
+  runH(['add', '-A'])
+  runH(['commit', '-qm', 'init'])
+
+  const ctxH = {
+    effect: (fn, label) => { const dispose = fn(); disposers.push([label, dispose]) },
+    on: () => () => {},
+    inject: () => {},
+    logger: { warn: () => {} },
+    webServer: { register: (registered) => { route = registered; return () => {} } },
+  }
+  apply(ctxH, { agentCommit: 'forbid' })
+  const serverH = createServer((req, res) => { void route.handler(req, res) })
+  await new Promise(resolve => serverH.listen(0, '127.0.0.1', resolve))
+  const originH = `http://127.0.0.1:${String(serverH.address().port)}`
+  /**
+   * Call one method and hand back whichever envelope arrived.
+   * @param {string} method - route suffix.
+   * @param {object} payload - JSON body.
+   * @returns {Promise<{ status: number, body: object }>} response.
+   */
+  const askH = async (method, payload) => {
+    const response = await fetch(`${originH}/dsh-git-commit/api/${method}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    })
+    return { status: response.status, body: await response.json() }
+  }
+
+  // Two edits far apart read as two selectable blocks; the second line and the
+  // eleventh are each their own `-U0` hunk.
+  const edited = [...baseLines]
+  edited[1] = 'line TWO'
+  edited[10] = 'line ELEVEN'
+  await writeFile(join(dirH, 'wide.txt'), `${edited.join('\n')}\n`)
+
+  // The user stages two things of their own that must survive a partial commit
+  // untouched: a rename (path metadata) and a plain added file.
+  runH(['mv', 'ren.txt', 'ren2.txt'])
+  await writeFile(join(dirH, 'kept.txt'), 'staged\n')
+  runH(['add', 'kept.txt'])
+
+  const preview = await askH('preview', { cwd: dirH, path: 'wide.txt' })
+  assert.equal(preview.status, 200)
+  const blocks = preview.body.data.blocks
+  assert.ok(Array.isArray(blocks) && blocks.length === 2, 'two runs far apart are two blocks')
+  assert.deepEqual(blocks.map(block => block.id), [0, 1], 'blocks are numbered in file order')
+  assert.equal(blocks[0].oldStart, 2, 'the first block starts at the edited second line')
+  assert.ok(blocks[1].oldStart > blocks[0].oldStart, 'the second block sits lower down')
+
+  // Every block unticked is not a whole-file commit: it is an empty one, refused.
+  const none = await askH('commit', { cwd: dirH, message: 'nothing', paths: ['wide.txt'], hunks: [{ path: 'wide.txt', ids: [] }] })
+  assert.deepEqual([none.status, none.body.error.code], [400, 'nothing-to-commit'], 'all unticked has nothing to land')
+
+  // A block id past the end is stale, not a silent clamp.
+  const overrun = await askH('commit', { cwd: dirH, message: 'ghost', paths: ['wide.txt'], hunks: [{ path: 'wide.txt', ids: [5] }] })
+  assert.deepEqual([overrun.status, overrun.body.error.code], [400, 'stale-hunks'], 'an id the file no longer has is refused')
+
+  // A rename cannot be cut by line: it commits whole or not at all.
+  const renamed = await askH('commit', { cwd: dirH, message: 'cut a rename', paths: ['ren2.txt'], hunks: [{ path: 'ren2.txt', ids: [0] }] })
+  assert.deepEqual([renamed.status, renamed.body.error.code], [400, 'stale-hunks'], 'a staged rename is not blockable')
+
+  // Now commit only the top block of wide.txt.
+  const partial = await askH('commit', { cwd: dirH, message: 'top only', paths: ['wide.txt'], hunks: [{ path: 'wide.txt', ids: [0] }] })
+  assert.equal(partial.status, 200, JSON.stringify(partial.body))
+  assert.deepEqual(partial.body.data.commit.files, ['wide.txt'], 'only the cut file went into the commit')
+
+  const committedBlob = runH(['show', 'HEAD:wide.txt'])
+  assert.ok(committedBlob.includes('line TWO'), 'the selected block is in the commit')
+  assert.ok(!committedBlob.includes('line ELEVEN'), 'the unticked block stayed out of the commit')
+  assert.ok(committedBlob.includes('line 12'), 'untouched lines carry through')
+
+  // The user's own staged state is untouched: neither leaked into the commit...
+  const treeFiles = runH(['ls-tree', '-r', '--name-only', 'HEAD']).split('\n')
+  assert.ok(!treeFiles.includes('kept.txt'), 'the staged add was not dragged into the partial commit')
+  assert.ok(!treeFiles.includes('ren2.txt'), 'nor was the staged rename')
+  assert.ok(treeFiles.includes('ren.txt'), 'the pre-rename path still sits in history unchanged')
+  // ...and it is still sitting in the real index exactly as the user left it.
+  const stagedNow = runH(['diff', '--cached', '--name-only']).split('\n')
+  assert.ok(stagedNow.includes('kept.txt'), 'the real index still holds the user\'s staged add')
+  assert.ok(stagedNow.includes('ren2.txt'), 'and still holds their staged rename')
+
+  // The working file keeps both edits; the unticked one is still uncommitted.
+  const workContent = await readFile(join(dirH, 'wide.txt'), 'utf8')
+  assert.ok(workContent.includes('line TWO') && workContent.includes('line ELEVEN'), 'the working tree is never rewritten')
+  // Against the new HEAD only the unticked block is still pending; the ticked
+  // one is already committed, so it no longer shows in the diff.
+  const afterDiff = runH(['diff', 'HEAD', '--', 'wide.txt'])
+  assert.ok(afterDiff.includes('+line ELEVEN'), 'the unticked block is still an open change')
+  assert.ok(!afterDiff.includes('+line TWO'), 'the committed block is no longer pending')
+
+  // Amending is a whole-commit rewrite; combining it with a block cut is refused.
+  const amendCut = await askH('commit', { cwd: dirH, message: 'amend cut', paths: ['wide.txt'], amend: true, hunks: [{ path: 'wide.txt', ids: [1] }] })
+  assert.deepEqual([amendCut.status, amendCut.body.error.code], [400, 'hunks-amend'], 'a partial commit cannot amend')
+
+  await rm(dirH, { recursive: true, force: true })
+  serverH.close()
+}
+console.log('SMOKE12 OK')
