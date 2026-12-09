@@ -61,6 +61,8 @@ function loadHelpers() {
     'diffFloatRect', 'floatSized', 'markFloatSized', 'findDiffTabRecord', 'seatSessionId',
     'diffText', 'changeBlocks', 'renderBridge',
     'renderHunkRail', 'hunksPayloadOf',
+    'splitPlanRequestOf', 'splitDraftOf', 'splitUnitsOfBatch', 'splitUnitId', 'splitMoveUnit', 'splitRemoveBatch',
+    'splitAddBatch', 'splitPayloadOf', 'splitFileOf', 'splitBlockStatsOf', 'renderSplitDialog',
     'BranchIcon', 'PullIcon', 'PushIcon', 'RemoteIcon', 'HistoryIcon', 'TagIcon', 'PlusIcon', 'MinusIcon',
     'CherryPickIcon', 'RevertIcon', 'ResetToIcon',
     'matchesQuery', 'sinceForPreset', 'filterBranches', 'syncActions', 'branchActions', 'findBranch', 'submenuPlacement',
@@ -1818,6 +1820,122 @@ assert.ok(unreported.calls[1][2].width >= 560, 'a report-less docked tab floats 
   assert.deepEqual(elements(empty, 'button'), [], 'an empty list offers nothing to click')
   assert.ok(collect(empty, node => String(node.props.className ?? '').includes('dshgc-msg-history-empty')).length === 1,
     'an empty list says so instead of showing a blank box')
+}
+
+// ---- AI split dialog: batches, moves, unassigned units, and the payload ----
+{
+  const plan = {
+    granularity: 'hunk',
+    model: 'p/m',
+    files: [
+      {
+        path: 'src/a.js', origPath: null, kind: 'modified', additions: 3, deletions: 1,
+        blocks: [
+          { id: 0, key: 'k0', header: '@@ -1,1 +1,1 @@', additions: 2, deletions: 1 },
+          { id: 1, key: 'k1', header: '@@ -9,1 +9,1 @@', additions: 1, deletions: 0 },
+        ],
+      },
+      { path: 'b.txt', origPath: null, kind: 'untracked', additions: 1, deletions: 0, blocks: [] },
+    ],
+    batches: [
+      { title: 'one', message: 'feat: a', reason: 'why', files: [], hunks: [{ path: 'src/a.js', ids: [0], keys: ['k0'] }] },
+      { title: 'two', message: 'chore: b', reason: '', files: ['b.txt'], hunks: [] },
+    ],
+    unassigned: { files: [], hunks: [{ path: 'src/a.js', ids: [1], keys: ['k1'] }] },
+    warnings: ['the budget cut the diff'],
+  }
+  assert.deepEqual(ui.splitPlanRequestOf('/repo', [], null, 'zh'), { cwd: '/repo', language: 'zh' },
+    'with nothing checked the Host sees every pending change and its own default granularity')
+  assert.deepEqual(ui.splitPlanRequestOf('/repo', ['src/a.js'], 'hunk', 'en'), {
+    cwd: '/repo', paths: ['src/a.js'], granularity: 'hunk', language: 'en',
+  }, 'the checked paths, the switched granularity and the panel language reach the Host')
+  const draft = ui.splitDraftOf(plan)
+  assert.equal(draft.phase, 'ready')
+  assert.equal(draft.granularity, 'hunk')
+  assert.equal(draft.batches.length, 2)
+  assert.deepEqual(draft.batches[0].hunks[0].keys, ['k0'], 'the plan key rides along')
+  assert.deepEqual(draft.unassigned.hunks[0].ids, [1], 'leftovers stay unassigned')
+
+  // Moving the leftover block into the first batch keeps its key and empties
+  // the unassigned list; moving a whole file out works the same way.
+  const block = { kind: 'hunk', path: 'src/a.js', ids: [1], keys: ['k1'] }
+  const moved = ui.splitMoveUnit(draft, block, draft.batches[0].id)
+  assert.deepEqual(moved.unassigned.hunks, [], 'a moved block leaves the unassigned list')
+  assert.deepEqual(moved.batches[0].hunks.map(row => row.ids), [[0], [1]], 'the block joined the batch')
+  assert.deepEqual(moved.batches[0].hunks[1].keys, ['k1'], 'and kept the key the host needs')
+  const out = ui.splitMoveUnit(moved, { kind: 'file', path: 'b.txt' }, -1)
+  assert.deepEqual(out.batches[1].files, [], 'moving a file out empties its batch')
+  assert.deepEqual(out.unassigned.files, ['b.txt'], 'the file lands in unassigned')
+
+  const removed = ui.splitRemoveBatch(moved, moved.batches[1].id)
+  assert.equal(removed.batches.length, 1, 'deleting a batch leaves the others')
+  assert.deepEqual(removed.unassigned.files, ['b.txt'], 'its units fall back to unassigned')
+
+  const added = ui.splitAddBatch(draft)
+  assert.equal(added.batches.length, 3, 'an empty batch can be added')
+  const payload = ui.splitPayloadOf(added)
+  assert.equal(payload.ok, true, 'an empty batch does not block the run')
+  assert.equal(payload.batches.length, 2, 'and is not sent to the host')
+  assert.deepEqual(payload.batches[1], { message: 'chore: b', files: ['b.txt'], hunks: [] })
+  const missing = ui.splitPayloadOf({
+    ...draft,
+    batches: draft.batches.map((batch, index) => (index === 0 ? { ...batch, message: '   ' } : batch)),
+  })
+  assert.deepEqual([missing.ok, missing.reason], [false, 'message'], 'a batch with work needs a message')
+  assert.deepEqual([ui.splitPayloadOf({ ...draft, batches: [] }).ok], [false], 'no batch means nothing to run')
+
+  const noop = () => {}
+  const dialogTree = ui.renderSplitDialog({
+    t,
+    split: draft,
+    onClose: noop,
+    onRetry: noop,
+    onGranularity: noop,
+    onEditBatch: noop,
+    onRemoveBatch: noop,
+    onAddBatch: noop,
+    onMove: noop,
+    onRun: noop,
+    onResume: noop,
+    onSkip: noop,
+    onOpenFile: noop,
+  })
+  assert.equal(dialogTree.props.className, 'dshgc-modal-mask', 'the split plan is a modal')
+  const cards = elements(dialogTree, 'div').filter(node => node.props.className === 'dshgc-split-batch')
+  assert.equal(cards.length, 2, 'each batch is a card')
+  const titles = elements(dialogTree, 'input').filter(node => node.props.className === 'dshgc-split-title-input')
+  assert.deepEqual(titles.map(node => node.props.value), ['one', 'two'], 'titles are editable inputs')
+  const messages = elements(dialogTree, 'textarea').filter(node => node.props.className === 'dshgc-split-message')
+  assert.deepEqual(messages.map(node => node.props.value), ['feat: a', 'chore: b'], 'messages are editable too')
+  const pickers = elements(dialogTree, 'select').filter(node => node.props.className === 'dshgc-split-unit-move')
+  assert.equal(pickers.length, 3, 'every unit has a move picker, including the unassigned block')
+  assert.equal(elements(dialogTree, 'div').filter(node => node.props.className === 'dshgc-split-unassigned').length, 1,
+    'the leftover block gets its own section')
+  const grays = elements(dialogTree, 'button').filter(node => String(node.props.className).startsWith('dshgc-split-gran'))
+  assert.equal(grays.length, 2, 'both granularities are offered')
+  assert.ok(String(grays[1].props.className).includes('dshgc-split-gran-on'), 'the plan granularity is marked')
+  const runButton = elements(dialogTree, 'button').find(node => String(node.props.className).includes('dshgc-primary'))
+  assert.equal(runButton.props.disabled, false, 'a complete plan can run')
+
+  const badTree = ui.renderSplitDialog({
+    t,
+    split: { ...draft, batches: draft.batches.map((batch, index) => (index === 1 ? { ...batch, message: '' } : batch)) },
+    onClose: noop,
+    onRetry: noop,
+    onGranularity: noop,
+    onEditBatch: noop,
+    onRemoveBatch: noop,
+    onAddBatch: noop,
+    onMove: noop,
+    onRun: noop,
+    onResume: noop,
+    onSkip: noop,
+    onOpenFile: noop,
+  })
+  const badRun = elements(badTree, 'button').find(node => String(node.props.className).includes('dshgc-primary'))
+  assert.equal(badRun.props.disabled, true, 'a missing message disables the run')
+  assert.equal(elements(badTree, 'div').filter(node => node.props.className === 'dshgc-split-error').length, 1,
+    'and the reason is shown')
 }
 
 // Every label the view asks for has to exist in both dictionaries, or an

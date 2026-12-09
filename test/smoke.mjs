@@ -1657,6 +1657,11 @@ console.log('SMOKE11 OK')
   assert.ok(stagedNow.includes('kept.txt'), 'the real index still holds the user\'s staged add')
   assert.ok(stagedNow.includes('ren2.txt'), 'and still holds their staged rename')
 
+  // The partial commit moved HEAD, so the index entry for the file it touched
+  // must follow: only the unticked block is left, and it is unstaged.
+  const wideStatus = runH(['status', '--porcelain', '--', 'wide.txt']).trim()
+  assert.equal(wideStatus, 'M wide.txt', 'the real index follows the partial commit instead of showing a phantom staged blob')
+
   // The working file keeps both edits; the unticked one is still uncommitted.
   const workContent = await readFile(join(dirH, 'wide.txt'), 'utf8')
   assert.ok(workContent.includes('line TWO') && workContent.includes('line ELEVEN'), 'the working tree is never rewritten')
@@ -1674,3 +1679,328 @@ console.log('SMOKE11 OK')
   serverH.close()
 }
 console.log('SMOKE12 OK')
+
+// Thirteenth scenario: AI split plan. The host reads the change set, asks the
+// model for a grouping, and validates the answer against what it actually sent.
+// File mode, hunk mode, unusable JSON, omitted units and an over-budget diff
+// each have to end in a plan the dialog can safely show.
+{
+  const dirS = await mkdtemp(join(tmpdir(), 'dshgc-split-'))
+  const runS = args => execFileSync('git', args, { cwd: dirS, encoding: 'utf8' })
+  runS(['init', '-q', '-b', 'main'])
+  runS(['config', 'user.email', 'test@example.com'])
+  runS(['config', 'user.name', 'Test'])
+  const baseLines = []
+  for (let index = 1; index <= 12; index += 1) baseLines.push(`line ${String(index)}`)
+  await writeFile(join(dirS, 'wide.txt'), `${baseLines.join('\n')}\n`)
+  await writeFile(join(dirS, 'readme.md'), 'hello\n')
+  runS(['add', '-A'])
+  runS(['commit', '-qm', 'init'])
+  const editedLines = [...baseLines]
+  editedLines[1] = 'line TWO'
+  editedLines[10] = 'line ELEVEN'
+  await writeFile(join(dirS, 'wide.txt'), `${editedLines.join('\n')}\n`)
+  await writeFile(join(dirS, 'readme.md'), 'hello world\n')
+  await writeFile(join(dirS, 'new.txt'), 'brand new\n')
+
+  let llm = null
+  let captured = null
+  const ctxS = {
+    effect: (fn, label) => { const dispose = fn(); disposers.push([label, dispose]) },
+    on: () => () => {},
+    inject: () => {},
+    logger: { warn: () => {} },
+    get: name => (name === 'llm' ? llm : name === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'p', model: 'm' }) } : undefined),
+    webServer: { register: (registered) => { route = registered; return () => {} } },
+  }
+  apply(ctxS, { agentCommit: 'forbid' })
+  const serverS = createServer((req, res) => { void route.handler(req, res) })
+  await new Promise(resolve => serverS.listen(0, '127.0.0.1', resolve))
+  const originS = `http://127.0.0.1:${String(serverS.address().port)}`
+  /**
+   * Call one method and hand back whichever envelope arrived.
+   * @param {string} method - route suffix.
+   * @param {object} payload - JSON body.
+   * @returns {Promise<{ status: number, body: object }>} response.
+   */
+  const askS = async (method, payload) => {
+    const response = await fetch(`${originS}/dsh-git-commit/api/${method}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    })
+    return { status: response.status, body: await response.json() }
+  }
+  /**
+   * Answer the next plan call with one literal piece of text.
+   * @param {string} text - the model's whole answer.
+   * @returns {object} a fake llm service.
+   */
+  const answering = text => ({
+    stream(options) {
+      captured = options
+      return (async function* generate() { yield { type: 'text-delta', index: 0, text } })()
+    },
+  })
+
+  const noLlm = await askS('split-plan', { cwd: dirS })
+  assert.deepEqual([noLlm.status, noLlm.body.error.code], [503, 'llm-unavailable'],
+    'a deployment without an LLM layer refuses the split cleanly')
+
+  // Hunk mode: two far-apart edits are two assignable blocks.
+  llm = answering(JSON.stringify({
+    batches: [
+      { title: 'top', message: 'feat: change the second line', reason: 'feature work', hunks: [{ path: 'wide.txt', ids: [0] }] },
+      { title: 'bottom', message: 'fix: change the eleventh line', reason: 'bug fix', hunks: [{ path: 'wide.txt', ids: [1] }] },
+      { title: 'docs', message: 'docs: update readme and add a file', files: ['readme.md', 'new.txt'] },
+    ],
+  }))
+  const hunkPlan = await askS('split-plan', { cwd: dirS, granularity: 'hunk', language: 'en' })
+  console.log('split plan (hunk) ->', JSON.stringify(hunkPlan.body.data.batches))
+  assert.equal(hunkPlan.status, 200, JSON.stringify(hunkPlan.body))
+  const plan = hunkPlan.body.data
+  assert.equal(plan.granularity, 'hunk')
+  assert.equal(plan.model, 'p/m')
+  assert.equal(plan.batches.length, 3)
+  assert.deepEqual(plan.batches[0].hunks[0].ids, [0])
+  const wide = plan.files.find(file => file.path === 'wide.txt')
+  assert.equal(wide.blocks.length, 2, 'two runs far apart are two blocks')
+  assert.ok(wide.additions > 0 && wide.deletions > 0, 'the plan carries the file line counts the dialog shows')
+  assert.equal(plan.batches[0].hunks[0].keys[0], wide.blocks[0].key, 'the plan carries the block key')
+  assert.deepEqual(plan.unassigned, { files: [], hunks: [] }, 'every unit was assigned')
+  assert.equal(plan.budget.truncated, false)
+  assert.match(captured.messages[0].content[0].text, /\[block 0\]/, 'hunk headers carry their block id')
+  assert.match(captured.messages[0].content[0].text, /\[block 1\]/)
+  assert.match(captured.system, /hunk/i, 'the prompt states the requested granularity')
+
+  // File mode: a model that answers with hunks is bent back to whole files.
+  llm = answering(JSON.stringify({
+    batches: [{ title: 'wide', message: 'feat: change wide', hunks: [{ path: 'wide.txt', ids: [0] }] }],
+  }))
+  const filePlan = await askS('split-plan', { cwd: dirS, granularity: 'file' })
+  assert.equal(filePlan.status, 200, JSON.stringify(filePlan.body))
+  assert.deepEqual(filePlan.body.data.batches[0].files, ['wide.txt'], 'file mode commits the whole file')
+  assert.deepEqual(filePlan.body.data.batches[0].hunks, [])
+  assert.equal(filePlan.body.data.files.find(file => file.path === 'wide.txt').blocks.length, 0,
+    'file mode does not surface blocks')
+
+  // A model that answers with prose degrades to one batch holding everything.
+  llm = answering('I cannot split this change set.')
+  const fallback = await askS('split-plan', { cwd: dirS, granularity: 'hunk', language: 'zh' })
+  assert.equal(fallback.status, 200, JSON.stringify(fallback.body))
+  assert.equal(fallback.body.data.batches.length, 1, 'an unusable answer is one batch')
+  assert.equal(fallback.body.data.batches[0].title, '全部改动')
+  assert.deepEqual(fallback.body.data.batches[0].files.slice().sort(), ['new.txt', 'readme.md', 'wide.txt'],
+    'the fallback batch holds the whole change set')
+  assert.ok(fallback.body.data.warnings.some(warning => /usable plan/.test(warning)), 'and says why')
+
+  // A unit the model leaves out is reported instead of silently dropped.
+  llm = answering(JSON.stringify({
+    batches: [{ title: 'docs', message: 'docs: readme only', files: ['readme.md'] }],
+  }))
+  const partial = await askS('split-plan', { cwd: dirS, granularity: 'hunk' })
+  assert.equal(partial.status, 200, JSON.stringify(partial.body))
+  assert.deepEqual(partial.body.data.unassigned.files, ['new.txt'], 'untouched files are listed as unassigned')
+  assert.deepEqual(partial.body.data.unassigned.hunks[0].ids, [0, 1], 'and so are the blocks nobody took')
+
+  await rm(dirS, { recursive: true, force: true })
+  serverS.close()
+
+  // A large change set is cut down to the configured analysis budget, with the
+  // head slice and the omission both visible in the prompt and the response.
+  const dirT = await mkdtemp(join(tmpdir(), 'dshgc-split-big-'))
+  const runT = args => execFileSync('git', args, { cwd: dirT, encoding: 'utf8' })
+  runT(['init', '-q', '-b', 'main'])
+  runT(['config', 'user.email', 'test@example.com'])
+  runT(['config', 'user.name', 'Test'])
+  const bigLines = []
+  for (let index = 1; index <= 600; index += 1) bigLines.push(`row ${String(index)} original text`)
+  await writeFile(join(dirT, 'big.txt'), `${bigLines.join('\n')}\n`)
+  runT(['add', '-A'])
+  runT(['commit', '-qm', 'init'])
+  await writeFile(join(dirT, 'big.txt'), `${bigLines.map((_, index) => `row ${String(index + 1)} changed with more text`).join('\n')}\n`)
+
+  let bigCaptured = null
+  const bigCtx = {
+    effect: (fn, label) => { const dispose = fn(); disposers.push([label, dispose]) },
+    on: () => () => {},
+    inject: () => {},
+    logger: { warn: () => {} },
+    get: name => (name === 'llm' ? {
+      stream(options) {
+        bigCaptured = options
+        return (async function* generate() {
+          yield { type: 'text-delta', index: 0, text: JSON.stringify({ batches: [{ message: 'chore: big file', files: ['big.txt'] }] }) }
+        })()
+      },
+    } : name === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'p', model: 'm' }) } : undefined),
+    webServer: { register: (registered) => { route = registered; return () => {} } },
+  }
+  apply(bigCtx, { agentCommit: 'forbid', splitBudgetChars: 4000 })
+  const serverT = createServer((req, res) => { void route.handler(req, res) })
+  await new Promise(resolve => serverT.listen(0, '127.0.0.1', resolve))
+  const originT = `http://127.0.0.1:${String(serverT.address().port)}`
+  const responseT = await fetch(`${originT}/dsh-git-commit/api/split-plan`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd: dirT }),
+  })
+  const bigPlan = await responseT.json()
+  assert.equal(responseT.status, 200, JSON.stringify(bigPlan))
+  assert.equal(bigPlan.data.budget.chars, 4000)
+  assert.equal(bigPlan.data.budget.truncated, true, 'the budget cut the diff')
+  assert.ok(bigPlan.data.budget.used <= 4000, 'the sent diff stays inside the budget')
+  const promptText = bigCaptured.messages[0].content[0].text
+  assert.match(promptText, /\(first \d+ of \d+ characters\)/, 'a head slice stands in for the whole diff')
+  assert.match(promptText, /\.\.\.\(diff truncated\)/)
+  assert.ok(promptText.length < 12_000, 'the prompt stays bounded')
+  assert.ok(bigPlan.data.warnings.some(warning => /analysis budget/.test(warning)), 'the response says it truncated')
+
+  await rm(dirT, { recursive: true, force: true })
+  serverT.close()
+}
+console.log('SMOKE13 OK')
+
+// Fourteenth scenario: serial split execution. Confirmed batches run one after
+// another against fresh status; a stale batch stops the run, and a hunk batch
+// finds its blocks again after earlier commits moved `HEAD`.
+{
+  const dirU = await mkdtemp(join(tmpdir(), 'dshgc-run-'))
+  const runU = args => execFileSync('git', args, { cwd: dirU, encoding: 'utf8' })
+  runU(['init', '-q', '-b', 'main'])
+  runU(['config', 'user.email', 'test@example.com'])
+  runU(['config', 'user.name', 'Test'])
+  await writeFile(join(dirU, 'a.txt'), 'one\n')
+  await writeFile(join(dirU, 'b.txt'), 'bee\n')
+  runU(['add', '-A'])
+  runU(['commit', '-qm', 'init'])
+  await writeFile(join(dirU, 'a.txt'), 'one changed\n')
+  await writeFile(join(dirU, 'b.txt'), 'bee changed\n')
+  await writeFile(join(dirU, 'kept.txt'), 'staged and must stay that way\n')
+  runU(['add', 'kept.txt'])
+
+  const ctxU = {
+    effect: (fn, label) => { const dispose = fn(); disposers.push([label, dispose]) },
+    on: () => () => {},
+    inject: () => {},
+    logger: { warn: () => {} },
+    webServer: { register: (registered) => { route = registered; return () => {} } },
+  }
+  apply(ctxU, { agentCommit: 'forbid' })
+  const routeU = route
+  const serverU = createServer((req, res) => { void routeU.handler(req, res) })
+  await new Promise(resolve => serverU.listen(0, '127.0.0.1', resolve))
+  const originU = `http://127.0.0.1:${String(serverU.address().port)}`
+  /**
+   * Call one method and hand back whichever envelope arrived.
+   * @param {string} method - route suffix.
+   * @param {object} payload - JSON body.
+   * @returns {Promise<{ status: number, body: object }>} response.
+   */
+  const askU = async (method, payload) => {
+    const response = await fetch(`${originU}/dsh-git-commit/api/${method}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    })
+    return { status: response.status, body: await response.json() }
+  }
+
+  // A stale batch in the middle stops the run; the batch after it never runs,
+  // and the user's own staged file is never dragged into either commit.
+  const stopped = await askU('split-commit', {
+    cwd: dirU,
+    batches: [
+      { message: 'feat: first file', files: ['a.txt'] },
+      { message: 'feat: ghost file', files: ['ghost.txt'] },
+      { message: 'feat: second file', files: ['b.txt'] },
+    ],
+  })
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.body))
+  assert.equal(stopped.body.data.commits.length, 1, 'only the first batch committed')
+  assert.equal(stopped.body.data.stopped.index, 1)
+  assert.equal(stopped.body.data.stopped.code, 'state-changed', 'a vanished path stops the run')
+  assert.equal(stopped.body.data.remaining.length, 2, 'the failed batch and everything after it remain')
+  assert.equal(runU(['show', 'HEAD:a.txt']).trim(), 'one changed')
+  assert.ok(runU(['status', '--porcelain']).includes(' M b.txt'), 'the later batch did not run')
+  assert.ok(runU(['diff', '--cached', '--name-only']).includes('kept.txt'), 'the staged file is still staged')
+  assert.ok(!runU(['ls-tree', '-r', '--name-only', 'HEAD']).includes('kept.txt'), 'and was not committed')
+
+  const resumed = await askU('split-commit', {
+    cwd: dirU,
+    batches: [{ message: 'feat: second file', files: ['b.txt'] }],
+  })
+  assert.equal(resumed.body.data.commits.length, 1, 'the remaining batch can be run on its own')
+  assert.equal(resumed.body.data.stopped, null)
+  assert.equal(runU(['show', 'HEAD:b.txt']).trim(), 'bee changed')
+  assert.ok(!runU(['ls-tree', '-r', '--name-only', 'HEAD']).includes('kept.txt'), 'the pre-staged add never leaks in')
+  assert.ok(runU(['diff', '--cached', '--name-only']).includes('kept.txt'), 'and stays in the real index')
+
+  // Hunk batches: the second batch must find its block after the first commit
+  // changed `HEAD`, and the block keys are what make that possible.
+  await writeFile(join(dirU, 'wide.txt'), `${Array.from({ length: 12 }, (_, index) => `line ${String(index + 1)}`).join('\n')}\n`)
+  runU(['add', 'wide.txt'])
+  // Only wide.txt: kept.txt is still staged from the earlier scenario and must
+  // not ride along just because this commit has to be set up.
+  runU(['commit', '-qm', 'add wide', '--', 'wide.txt'])
+  const wideBase = Array.from({ length: 12 }, (_, index) => `line ${String(index + 1)}`)
+  const wideEdited = [...wideBase]
+  // The first block grows by two lines, so committing it shifts every later
+  // `@@` header: the second block's key must not depend on those line numbers.
+  wideEdited.splice(1, 1, 'line TWO', 'extra A', 'extra B')
+  wideEdited[12] = 'line ELEVEN'
+  await writeFile(join(dirU, 'wide.txt'), `${wideEdited.join('\n')}\n`)
+  let routePlan = null
+  const planCtx = {
+    effect: (fn, label) => { const dispose = fn(); disposers.push([label, dispose]) },
+    on: () => () => {},
+    inject: () => {},
+    logger: { warn: () => {} },
+    get: name => (name === 'llm' ? {
+      stream() {
+        return (async function* generate() {
+          yield {
+            type: 'text-delta',
+            index: 0,
+            text: JSON.stringify({
+              batches: [
+                { title: 'top', message: 'feat: top block', hunks: [{ path: 'wide.txt', ids: [0] }] },
+                { title: 'bottom', message: 'fix: bottom block', hunks: [{ path: 'wide.txt', ids: [1] }] },
+              ],
+            }),
+          }
+        })()
+      },
+    } : name === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'p', model: 'm' }) } : undefined),
+    webServer: { register: (registered) => { routePlan = registered; return () => {} } },
+  }
+  apply(planCtx, { agentCommit: 'forbid' })
+  const serverPlan = createServer((req, res) => { void routePlan.handler(req, res) })
+  await new Promise(resolve => serverPlan.listen(0, '127.0.0.1', resolve))
+  const originPlan = `http://127.0.0.1:${String(serverPlan.address().port)}`
+  const planResponse = await fetch(`${originPlan}/dsh-git-commit/api/split-plan`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd: dirU, granularity: 'hunk' }),
+  })
+  const hunkPlan = await planResponse.json()
+  assert.equal(planResponse.status, 200, JSON.stringify(hunkPlan))
+  assert.equal(hunkPlan.data.batches.length, 2)
+  serverPlan.close()
+
+  const staleKey = await askU('split-commit', {
+    cwd: dirU,
+    batches: [{ message: 'feat: stale', hunks: [{ path: 'wide.txt', ids: [0], keys: ['000000000000'] }] }],
+  })
+  assert.equal(staleKey.body.data.commits.length, 0)
+  assert.equal(staleKey.body.data.stopped.code, 'state-changed', 'a block that no longer matches stops before committing')
+
+  const ranHunks = await askU('split-commit', { cwd: dirU, batches: hunkPlan.data.batches })
+  console.log('split run (hunks) ->', JSON.stringify(ranHunks.body.data.commits))
+  assert.equal(ranHunks.status, 200, JSON.stringify(ranHunks.body))
+  assert.equal(ranHunks.body.data.commits.length, 2, 'both hunk batches committed')
+  assert.equal(ranHunks.body.data.stopped, null)
+  const firstCommit = runU(['show', 'HEAD~1:wide.txt'])
+  assert.ok(firstCommit.includes('line TWO') && !firstCommit.includes('line ELEVEN'),
+    'the first batch landed only its own block')
+  const lastCommit = runU(['show', 'HEAD:wide.txt'])
+  assert.ok(lastCommit.includes('line TWO') && lastCommit.includes('line ELEVEN'),
+    'the second batch found its block after HEAD moved')
+  assert.equal(runU(['status', '--porcelain', '--', 'wide.txt']).trim(), '', 'nothing of wide.txt is left pending')
+
+  await rm(dirU, { recursive: true, force: true })
+  serverU.close()
+}
+console.log('SMOKE14 OK')

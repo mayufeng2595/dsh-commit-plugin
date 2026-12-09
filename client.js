@@ -612,6 +612,46 @@ window.__ModuleLoader__.load({
       'commit.stopGenerate': '停止生成（再点一次）',
       'notice.generated': '已填入生成的提交说明',
       'error.generate': '生成失败：{message}',
+      'commit.split': 'AI 拆分提交',
+      'split.title': 'AI 拆分提交',
+      'split.loading': '正在分析待提交的改动…',
+      'split.cancelled': '已取消拆分分析',
+      'split.failed': '拆分提交失败：{message}',
+      'split.error': '拆分分析失败：{message}',
+      'split.retry': '重试',
+      'split.granularity': '拆分粒度',
+      'split.granularity.file': '按文件',
+      'split.granularity.hunk': '按改动块',
+      'split.reanalyze': '重新分析',
+      'split.cancel': '取消',
+      'split.close': '关闭',
+      'split.addBatch': '新增批次',
+      'split.removeBatch': '删除整批',
+      'split.batch': '批次 {index}',
+      'split.titlePlaceholder': '批次名称',
+      'split.messagePlaceholder': '提交说明（必填）',
+      'split.unitCount': '{count} 项',
+      'split.emptyBatch': '这一批还没有改动；空批次不会被提交。',
+      'split.unassigned': '未分配',
+      'split.unassignedShort': '不提交',
+      'split.unassignedHint': '这些改动不属于任何批次，不会被提交；用右侧下拉把它们加入某个批次。',
+      'split.moveTo': '移到',
+      'split.blocks': '改动块 {ids}',
+      'split.openDiff': '在文件比对位置查看这个文件',
+      'split.model': '模型：{model}',
+      'split.warnings': '分析提示（{count}）',
+      'split.run': '确认并提交 {count} 批',
+      'split.running': '正在依次提交 {total} 个批次…',
+      'split.done': '已提交 {count} 个批次',
+      'split.stopped': '第 {index} 批失败：{message}',
+      'split.stoppedNotice': '拆分提交停在中途：{message}',
+      'split.stoppedHint': '前 {done} 批已经落库。可以继续剩余批次、跳过失败的一批，或重新分析。',
+      'split.resume': '继续剩余批次',
+      'split.skipped': '已跳过失败的批次',
+      'split.skip': '跳过这一批',
+      'split.needMessage': '每个要提交的批次都需要提交说明',
+      'split.noBatches': '没有包含改动的批次',
+      'split.maxBatches': '最多 8 个批次',
       'commit.historyEmpty': '这个项目还没有提交记录。',
       'preview.hint': '在左侧点击一个文件，这里会显示它的变更内容。',
       'list.dblHint': '双击文件行，在外部打开比对。',
@@ -967,6 +1007,46 @@ window.__ModuleLoader__.load({
       'commit.stopGenerate': 'Stop generating (click again)',
       'notice.generated': 'Generated commit message filled in',
       'error.generate': 'Generation failed: {message}',
+      'commit.split': 'Split with AI',
+      'split.title': 'Split with AI',
+      'split.loading': 'Analysing the pending changes…',
+      'split.cancelled': 'Split analysis cancelled',
+      'split.failed': 'Split commit failed: {message}',
+      'split.error': 'Split analysis failed: {message}',
+      'split.retry': 'Retry',
+      'split.granularity': 'Granularity',
+      'split.granularity.file': 'By file',
+      'split.granularity.hunk': 'By change block',
+      'split.reanalyze': 'Analyse again',
+      'split.cancel': 'Cancel',
+      'split.close': 'Close',
+      'split.addBatch': 'Add a batch',
+      'split.removeBatch': 'Delete batch',
+      'split.batch': 'Batch {index}',
+      'split.titlePlaceholder': 'Batch name',
+      'split.messagePlaceholder': 'Commit message (required)',
+      'split.unitCount': '{count} item(s)',
+      'split.emptyBatch': 'This batch has no changes yet; an empty batch is not committed.',
+      'split.unassigned': 'Unassigned',
+      'split.unassignedShort': 'Leave out',
+      'split.unassignedHint': 'These changes belong to no batch and will not be committed; use the picker to add them to one.',
+      'split.moveTo': 'Move to',
+      'split.blocks': 'Blocks {ids}',
+      'split.openDiff': 'Show this file at the configured diff seat',
+      'split.model': 'Model: {model}',
+      'split.warnings': 'Analysis notes ({count})',
+      'split.run': 'Commit {count} batch(es)',
+      'split.running': 'Committing {total} batch(es) in order…',
+      'split.done': 'Committed {count} batch(es)',
+      'split.stopped': 'Batch {index} failed: {message}',
+      'split.stoppedNotice': 'The split stopped part-way: {message}',
+      'split.stoppedHint': 'The first {done} batch(es) landed. Continue the rest, skip the failed batch, or analyse again.',
+      'split.resume': 'Continue remaining batches',
+      'split.skipped': 'Skipped the failed batch',
+      'split.skip': 'Skip this batch',
+      'split.needMessage': 'Every batch that should be committed needs a message',
+      'split.noBatches': 'There is no batch with changes',
+      'split.maxBatches': 'At most 8 batches',
       'commit.historyEmpty': 'This project has no saved commit message yet.',
       'preview.hint': 'Select a file on the left to see its change here.',
       'list.dblHint': 'Double-click a file row to open its diff externally.',
@@ -2163,6 +2243,10 @@ window.__ModuleLoader__.load({
       // and a second click while it runs stands the call down.
       const [generating, setGenerating] = useState(false)
       const generateAbortRef = useRef(null)
+      // The AI split dialog keeps its own draft: batches, editable messages,
+      // moved units. `phase` is loading/ready/running/stopped/error.
+      const [splitDialog, setSplitDialog] = useState(null)
+      const splitAbortRef = useRef(null)
       // Blocks the user ticked OFF for the previewed file, by file path. The
       // default is every block in, so an untouched panel commits whole files.
       const [excludedHunks, setExcludedHunks] = useState(() => new Map())
@@ -2288,6 +2372,14 @@ window.__ModuleLoader__.load({
       const diffTokenRef = useRef(0)
       const textareaRef = useRef(null)
 
+      // A Session switch changes what the panel is about; a split draft read
+      // from the previous one must not survive it.
+      useEffect(() => {
+        splitAbortRef.current?.abort()
+        splitAbortRef.current = null
+        setSplitDialog(null)
+      }, [sessionId])
+
       // The right-sidebar seat is far narrower than the conversation band, so
       // the split follows the panel's own width, not the viewport's.
       useEffect(() => {
@@ -2336,6 +2428,11 @@ window.__ModuleLoader__.load({
         historyFiltersRef.current = { ref: '', author: '', since: '', path: '' }
         setHistoryFilters(historyFiltersRef.current)
         setHistoryAuthors([])
+        // A split draft belongs to the repository it was read from; carrying it
+        // into another project could commit the wrong paths.
+        splitAbortRef.current?.abort()
+        splitAbortRef.current = null
+        setSplitDialog(null)
         setCwd(next)
       }, [cwd])
 
@@ -2977,6 +3074,217 @@ window.__ModuleLoader__.load({
           setGenerating(false)
         }
       }, [busy, cwd, flushSave, generating, selectedFiles, t])
+
+      /**
+       * Ask the Host to analyse the pending changes and open the batch dialog.
+       * Without a granularity the Host's configured default decides; switching
+       * the dialog's granularity calls this again with an explicit value.
+       * @param {'file' | 'hunk'} [granularity] - requested split granularity.
+       * @returns {Promise<void>} settles when the plan or its failure is in state.
+       */
+      const openSplit = useCallback(async (granularity) => {
+        if (busy || files.length === 0) {
+          setNotice({ kind: 'error', text: t('notice.noFiles') })
+          return
+        }
+        // The model reads diffs from disk, so unsaved edits must land first.
+        await flushSave()
+        if (externalDiffRef.current) await flushExternalDiff()
+        splitAbortRef.current?.abort()
+        const controller = new AbortController()
+        splitAbortRef.current = controller
+        setSplitDialog({
+          phase: 'loading',
+          granularity: typeof granularity === 'string' ? granularity : null,
+          files: [],
+          batches: [],
+          unassigned: { files: [], hunks: [] },
+          warnings: [],
+          model: '',
+          error: '',
+          sent: null,
+          stopIndex: -1,
+          doneCount: 0,
+        })
+        setNotice(null)
+        try {
+          const data = await api('split-plan', splitPlanRequestOf(
+            cwd,
+            selectedFiles.map(file => file.path),
+            typeof granularity === 'string' ? granularity : null,
+            currentLanguage(),
+          ), controller.signal)
+          if (splitAbortRef.current !== controller) return
+          setSplitDialog(splitDraftOf(data))
+        } catch (error) {
+          if (splitAbortRef.current !== controller) return
+          if (error?.name === 'AbortError') {
+            setSplitDialog(null)
+            setNotice({ kind: 'info', text: t('split.cancelled') })
+            return
+          }
+          setSplitDialog({
+            phase: 'error',
+            granularity: typeof granularity === 'string' ? granularity : null,
+            files: [],
+            batches: [],
+            unassigned: { files: [], hunks: [] },
+            warnings: [],
+            model: '',
+            error: t('split.error', { message: errorText(t, error) }),
+            sent: null,
+            stopIndex: -1,
+            doneCount: 0,
+          })
+        } finally {
+          if (splitAbortRef.current === controller) splitAbortRef.current = null
+        }
+      }, [busy, cwd, files.length, flushSave, selectedFiles, t])
+
+      /** Close the split dialog, hanging up an analysis that is still running. */
+      const closeSplitDialog = useCallback(() => {
+        if (splitAbortRef.current !== null) {
+          splitAbortRef.current.abort()
+          splitAbortRef.current = null
+        }
+        setSplitDialog(previous => (previous === null || previous.phase === 'running' ? previous : null))
+      }, [])
+
+      /**
+       * Edit one field of a split batch.
+       * @param {number} id - batch id.
+       * @param {string} field - title, message or reason.
+       * @param {string} value - the new text.
+       */
+      const editSplitBatch = useCallback((id, field, value) => {
+        setSplitDialog(previous => (previous === null
+          ? previous
+          : {
+            ...previous,
+            batches: previous.batches.map(batch => (batch.id === id ? { ...batch, [field]: value } : batch)),
+            error: '',
+          }))
+      }, [])
+
+      /**
+       * Move one unit into another batch, or out of every batch.
+       * @param {object} unit - the file or block unit.
+       * @param {number} targetId - batch id, or -1 for the unassigned list.
+       */
+      const moveSplitUnit = useCallback((unit, targetId) => {
+        setSplitDialog(previous => (previous === null ? previous : splitMoveUnit(previous, unit, targetId)))
+      }, [])
+
+      /** Delete one split batch, returning its units to the unassigned list. */
+      const removeSplitBatch = useCallback((id) => {
+        setSplitDialog(previous => (previous === null ? previous : splitRemoveBatch(previous, id)))
+      }, [])
+
+      /** Append an empty split batch. */
+      const addSplitBatch = useCallback(() => {
+        setSplitDialog(previous => (previous === null ? previous : splitAddBatch(previous)))
+      }, [])
+
+      /**
+       * Send confirmed batches to the serial executor and fold its progress back
+       * into the dialog. A stopped run keeps the dialog open so the user can
+       * continue the rest, skip the failed batch, or analyse again.
+       * @param {Array<object>} payload - batches in commit order.
+       * @param {{ doneCount?: number }} [previous] - progress from an earlier attempt.
+       * @returns {Promise<void>} settles when the run or its failure is in state.
+       */
+      const runSplitBatches = useCallback(async (payload, previous = null) => {
+        if (!Array.isArray(payload) || payload.length === 0) return
+        setSplitDialog(current => (current === null ? current : {
+          ...current,
+          phase: 'running',
+          error: '',
+          sent: payload,
+          stopIndex: -1,
+          progress: { total: payload.length },
+        }))
+        try {
+          const data = await api('split-commit', { cwd, sessionId, batches: payload })
+          if (data.status !== null && data.status !== undefined) setData({ ...data.status, cwd })
+          // Batches that landed stay in the project's message history even if a
+          // later batch stops the run.
+          data.commits.forEach((commit, index) => {
+            pushMessageHistory(cwd, payload[index]?.message ?? commit.subject)
+          })
+          if (data.stopped !== null && data.stopped !== undefined) {
+            setSplitDialog(current => (current === null ? current : {
+              ...current,
+              phase: 'stopped',
+              error: data.stopped.message,
+              stopIndex: data.stopped.index,
+              doneCount: (previous?.doneCount ?? 0) + data.commits.length,
+              progress: { done: data.commits.length, total: payload.length },
+            }))
+            setNotice({ kind: 'error', text: t('split.stoppedNotice', { message: data.stopped.message }) })
+            return
+          }
+          // The Host normally returns a fresh status; an older one may not, and
+          // the panel must not keep showing the files this run just committed.
+          if (data.status === null || data.status === undefined) await refresh({ silent: true })
+          setSplitDialog(null)
+          setMessage('')
+          writeDraft(cwd, '')
+          setExcludedHunks(new Map())
+          setSelected(new Set())
+          setSelectedPath('')
+          setPreview(null)
+          if (externalDiffRef.current) notifyDiffStale(cwd)
+          autoSelectRef.current = false
+          setNotice({ kind: 'ok', text: t('split.done', { count: (previous?.doneCount ?? 0) + data.commits.length }) })
+        } catch (error) {
+          setSplitDialog(current => (current === null ? current : {
+            ...current,
+            phase: 'ready',
+            error: t('split.failed', { message: errorText(t, error) }),
+          }))
+          setNotice({ kind: 'error', text: t('split.failed', { message: errorText(t, error) }) })
+          // A failed request may still have landed earlier batches.
+          await refresh({ silent: true })
+        }
+      }, [cwd, refresh, sessionId, t])
+
+      /** Commit the batch draft as it stands. */
+      const runSplit = useCallback(() => {
+        const built = splitPayloadOf(splitDialog)
+        if (built.ok !== true) {
+          setSplitDialog(current => (current === null ? current : {
+            ...current,
+            error: t(built.reason === 'message' ? 'split.needMessage' : 'split.noBatches'),
+          }))
+          return
+        }
+        void runSplitBatches(built.batches)
+      }, [runSplitBatches, splitDialog, t])
+
+      /** Continue from the batch that stopped, without skipping it. */
+      const resumeSplit = useCallback(() => {
+        if (splitDialog === null) return
+        const sent = Array.isArray(splitDialog.sent) ? splitDialog.sent : []
+        const rest = sent.slice(Math.max(0, splitDialog.stopIndex ?? 0))
+        if (rest.length === 0) {
+          setSplitDialog(null)
+          return
+        }
+        void runSplitBatches(rest, splitDialog)
+      }, [runSplitBatches, splitDialog])
+
+      /** Skip the batch that stopped and continue with the ones after it. */
+      const skipSplit = useCallback(() => {
+        if (splitDialog === null) return
+        const sent = Array.isArray(splitDialog.sent) ? splitDialog.sent : []
+        const rest = sent.slice((splitDialog.stopIndex ?? 0) + 1)
+        if (rest.length === 0) {
+          setSplitDialog(null)
+          setNotice({ kind: 'info', text: t('split.skipped') })
+          return
+        }
+        void runSplitBatches(rest, splitDialog)
+      }, [runSplitBatches, splitDialog, t])
 
       const initRepository = useCallback(async () => {
         if (busy || cwd === '') return
@@ -4386,6 +4694,12 @@ window.__ModuleLoader__.load({
 
       const onKeyDown = useCallback((event) => {
         if (event.key === 'Escape') {
+          // The split dialog is the topmost layer; its own close also hangs up
+          // a running analysis.
+          if (splitDialog !== null) {
+            closeSplitDialog()
+            return
+          }
           if (fileMenu !== null) {
             setFileMenu(null)
             return
@@ -4410,13 +4724,19 @@ window.__ModuleLoader__.load({
         }
         if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
           event.preventDefault()
+          // The split dialog owns the keyboard while it is open; Enter confirms
+          // the plan rather than the commit box behind it.
+          if (splitDialog !== null) {
+            if (splitDialog.phase === 'ready') runSplit()
+            return
+          }
           if (dialog !== null && dialog !== undefined && dialog.kind !== 'remotes') {
             submitDialog()
             return
           }
           void submit(false)
         }
-      }, [branchOpen, histBranchOpen, dialog, submit, submitDialog, commitMenu, fileMenu])
+      }, [branchOpen, histBranchOpen, dialog, submit, submitDialog, commitMenu, fileMenu, splitDialog, closeSplitDialog, runSplit])
 
 
 
@@ -4837,6 +5157,19 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button',
               className: 'dshgc-ghost',
+              // Splitting rewrites the whole change set into new commits, so it
+              // cannot ride on an amend, which rewrites the last commit instead.
+              disabled: busy || generating || files.length === 0 || amend,
+              title: t('commit.split'),
+              'data-tip': t('commit.split'),
+              onClick: () => { void openSplit() },
+            },
+              h('span', { className: 'dshgc-split-glyph' }, SplitIcon()),
+              t('commit.split'),
+            ),
+            h('button', {
+              type: 'button',
+              className: 'dshgc-ghost',
               // A draft needs files to describe; an amend with none has nothing
               // to read, and a running commit must not be crossed.
               disabled: busy || files.length === 0,
@@ -4875,6 +5208,27 @@ window.__ModuleLoader__.load({
           onStashView: index => { void viewStash(index) },
           onSubmit: submitDialog,
           onCancel: () => { setDialog(null) },
+        }),
+        renderSplitDialog({
+          t,
+          split: splitDialog,
+          onClose: closeSplitDialog,
+          onRetry: () => { void openSplit(splitDialog?.granularity ?? undefined) },
+          onGranularity: value => { void openSplit(value) },
+          onEditBatch: editSplitBatch,
+          onRemoveBatch: removeSplitBatch,
+          onAddBatch: addSplitBatch,
+          onMove: moveSplitUnit,
+          onRun: runSplit,
+          onResume: resumeSplit,
+          onSkip: skipSplit,
+          onOpenFile: file => {
+            if (file === null || file === undefined) return
+            // With the panel docked in the sidebar, a sidebar diff replaces this
+            // very panel and would throw the plan away; keep the review window.
+            if (seat === 'sidebar' && prefs.diffPlacement === 'sidebar') return
+            void openPreview(file)
+          },
         }),
         rollbackTarget !== null ? renderFileConfirm({
           t,
@@ -5473,6 +5827,438 @@ window.__ModuleLoader__.load({
         style: { left: `${menu.x}px`, top: `${menu.y}px` },
         onContextMenu: event => { event.preventDefault() },
       }, ...children)
+    }
+
+    /**
+     * The `split-plan` request body: the project, the selection (all pending
+     * changes when empty), an optional granularity and the panel's language.
+     * @param {string} cwd - project directory.
+     * @param {Array<string>} paths - checked repository-relative paths.
+     * @param {'file' | 'hunk' | null} granularity - requested granularity, or null for the Host default.
+     * @param {'zh' | 'en'} language - panel language.
+     * @returns {object} JSON body for the Host.
+     */
+    function splitPlanRequestOf(cwd, paths, granularity, language) {
+      return {
+        cwd,
+        ...(Array.isArray(paths) && paths.length > 0 ? { paths: [...paths] } : {}),
+        ...(granularity === 'file' || granularity === 'hunk' ? { granularity } : {}),
+        language: language === 'zh' ? 'zh' : 'en',
+      }
+    }
+
+    /**
+     * The editable draft a `split-plan` answer becomes in the dialog.
+     * @param {object} plan - the Host's plan payload.
+     * @returns {object} draft state for the dialog.
+     */
+    function splitDraftOf(plan) {
+      const copyHunk = row => ({
+        path: typeof row?.path === 'string' ? row.path : '',
+        ids: Array.isArray(row?.ids) ? row.ids.map(Number).filter(id => Number.isInteger(id) && id >= 0) : [],
+        keys: Array.isArray(row?.keys) ? row.keys.map(key => String(key ?? '')) : [],
+      })
+      const batches = (Array.isArray(plan?.batches) ? plan.batches : []).map((batch, index) => ({
+        id: index,
+        title: typeof batch?.title === 'string' ? batch.title : '',
+        message: typeof batch?.message === 'string' ? batch.message : '',
+        reason: typeof batch?.reason === 'string' ? batch.reason : '',
+        files: Array.isArray(batch?.files) ? batch.files.filter(path => typeof path === 'string') : [],
+        hunks: Array.isArray(batch?.hunks)
+          ? batch.hunks.map(copyHunk).filter(row => row.path !== '' && row.ids.length > 0)
+          : [],
+      }))
+      return {
+        phase: 'ready',
+        granularity: plan?.granularity === 'hunk' ? 'hunk' : 'file',
+        model: typeof plan?.model === 'string' ? plan.model : '',
+        budget: plan?.budget ?? null,
+        warnings: Array.isArray(plan?.warnings) ? plan.warnings.filter(text => typeof text === 'string') : [],
+        files: Array.isArray(plan?.files) ? plan.files : [],
+        batches,
+        unassigned: {
+          files: Array.isArray(plan?.unassigned?.files) ? plan.unassigned.files.filter(path => typeof path === 'string') : [],
+          hunks: Array.isArray(plan?.unassigned?.hunks)
+            ? plan.unassigned.hunks.map(copyHunk).filter(row => row.path !== '' && row.ids.length > 0)
+            : [],
+        },
+        nextId: batches.length,
+        error: '',
+        sent: null,
+        stopIndex: -1,
+        doneCount: 0,
+      }
+    }
+
+    /**
+     * The units one batch holds: whole files and block selections.
+     * @param {object} batch - one draft batch.
+     * @returns {Array<object>} units.
+     */
+    function splitUnitsOfBatch(batch) {
+      const units = []
+      for (const path of Array.isArray(batch?.files) ? batch.files : []) units.push({ kind: 'file', path })
+      for (const row of Array.isArray(batch?.hunks) ? batch.hunks : []) {
+        units.push({ kind: 'hunk', path: row.path, ids: [...row.ids], keys: [...row.keys] })
+      }
+      return units
+    }
+
+    /**
+     * A stable identity for one unit, so moving it removes every old copy.
+     * @param {object} unit - file or hunk unit.
+     * @returns {string} identity.
+     */
+    function splitUnitId(unit) {
+      return unit.kind === 'file' ? `f:${unit.path}` : `h:${unit.path}:${unit.ids.join(',')}`
+    }
+
+    /**
+     * Move one unit to a batch, or to the unassigned list when the target is -1.
+     * @param {object} draft - current draft.
+     * @param {object} unit - unit to move.
+     * @param {number} targetId - batch id, or -1 for unassigned.
+     * @returns {object} the next draft.
+     */
+    function splitMoveUnit(draft, unit, targetId) {
+      const id = splitUnitId(unit)
+      const next = {
+        ...draft,
+        batches: (draft.batches ?? []).map(batch => ({
+          ...batch,
+          files: (batch.files ?? []).filter(path => `f:${path}` !== id),
+          hunks: (batch.hunks ?? []).filter(row => splitUnitId({ kind: 'hunk', path: row.path, ids: row.ids }) !== id),
+        })),
+        unassigned: {
+          files: (draft.unassigned?.files ?? []).filter(path => `f:${path}` !== id),
+          hunks: (draft.unassigned?.hunks ?? []).filter(row => splitUnitId({ kind: 'hunk', path: row.path, ids: row.ids }) !== id),
+        },
+      }
+      if (targetId === -1) {
+        if (unit.kind === 'file') next.unassigned.files = [...next.unassigned.files, unit.path]
+        else next.unassigned.hunks = [...next.unassigned.hunks, { path: unit.path, ids: [...unit.ids], keys: [...unit.keys] }]
+        return next
+      }
+      next.batches = next.batches.map(batch => {
+        if (batch.id !== targetId) return batch
+        if (unit.kind === 'file') return { ...batch, files: [...batch.files, unit.path] }
+        return { ...batch, hunks: [...batch.hunks, { path: unit.path, ids: [...unit.ids], keys: [...unit.keys] }] }
+      })
+      return next
+    }
+
+    /**
+     * Delete one batch, returning its units to the unassigned list.
+     * @param {object} draft - current draft.
+     * @param {number} id - batch id.
+     * @returns {object} the next draft.
+     */
+    function splitRemoveBatch(draft, id) {
+      const batch = (draft.batches ?? []).find(item => item.id === id)
+      if (batch === undefined) return draft
+      return {
+        ...draft,
+        batches: draft.batches.filter(item => item.id !== id),
+        unassigned: {
+          files: [...(draft.unassigned?.files ?? []), ...(batch.files ?? [])],
+          hunks: [
+            ...(draft.unassigned?.hunks ?? []),
+            ...(batch.hunks ?? []).map(row => ({ path: row.path, ids: [...row.ids], keys: [...row.keys] })),
+          ],
+        },
+      }
+    }
+
+    /**
+     * Append an empty batch with the next stable id.
+     * @param {object} draft - current draft.
+     * @returns {object} the next draft.
+     */
+    function splitAddBatch(draft) {
+      const id = typeof draft.nextId === 'number' ? draft.nextId : (draft.batches ?? []).length
+      return {
+        ...draft,
+        nextId: id + 1,
+        batches: [...(draft.batches ?? []), { id, title: '', message: '', reason: '', files: [], hunks: [] }],
+      }
+    }
+
+    /**
+     * The `split-commit` payload the dialog would send, or why it cannot.
+     * @param {object} draft - current draft.
+     * @returns {{ ok: boolean, batches?: Array<object>, reason?: string }} payload or refusal.
+     */
+    function splitPayloadOf(draft) {
+      const batches = []
+      for (const batch of draft?.batches ?? []) {
+        const files = Array.isArray(batch.files) ? batch.files : []
+        const hunks = Array.isArray(batch.hunks) ? batch.hunks : []
+        // A batch with no unit is a note the user did not fill in yet; it does
+        // not need a message and never reaches the Host.
+        if (files.length === 0 && hunks.length === 0) continue
+        const message = typeof batch.message === 'string' ? batch.message.trim() : ''
+        if (message === '') return { ok: false, reason: 'message' }
+        batches.push({
+          message,
+          files: [...files],
+          hunks: hunks.map(row => ({ path: row.path, ids: [...row.ids], keys: [...row.keys] })),
+        })
+      }
+      if (batches.length === 0) return { ok: false, reason: 'empty' }
+      return { ok: true, batches }
+    }
+
+    /**
+     * One file descriptor from the plan, for a unit's stats and status.
+     * @param {object} draft - current draft.
+     * @param {string} path - repository-relative path.
+     * @returns {object} descriptor, or a minimal stand-in.
+     */
+    function splitFileOf(draft, path) {
+      return (draft?.files ?? []).find(file => file.path === path)
+        ?? { path, kind: 'modified', additions: 0, deletions: 0, blocks: [] }
+    }
+
+    /**
+     * Sum the additions/deletions of the chosen blocks of one file.
+     * @param {object} draft - current draft.
+     * @param {string} path - repository-relative path.
+     * @param {Array<number>} ids - block ids.
+     * @returns {{ additions: number, deletions: number }} totals.
+     */
+    function splitBlockStatsOf(draft, path, ids) {
+      const file = splitFileOf(draft, path)
+      const blocks = Array.isArray(file.blocks) ? file.blocks : []
+      let additions = 0
+      let deletions = 0
+      for (const id of ids) {
+        const block = blocks.find(item => item.id === id)
+        if (block === undefined) continue
+        additions += Number(block.additions ?? 0)
+        deletions += Number(block.deletions ?? 0)
+      }
+      return { additions, deletions }
+    }
+
+    /**
+     * The split confirmation dialog: the plan's batches, their editable
+     * messages, every unit's move picker, and the unassigned leftovers. It only
+     * runs what the user confirms; closing it commits nothing.
+     * @param {object} view - dialog inputs.
+     * @param {function} view.t - translate.
+     * @param {object | null} view.split - draft state.
+     * @param {function} view.onClose - close and abort a running analysis.
+     * @param {function} view.onRetry - analyse again with the current granularity.
+     * @param {function(string): void} view.onGranularity - switch granularity.
+     * @param {function(number, string, string): void} view.onEditBatch - edit a field.
+     * @param {function(number): void} view.onRemoveBatch - delete one batch.
+     * @param {function(): void} view.onAddBatch - append an empty batch.
+     * @param {function(object, number): void} view.onMove - move one unit.
+     * @param {function(): void} view.onRun - commit the confirmed batches.
+     * @param {function(): void} view.onResume - continue after a stop.
+     * @param {function(): void} view.onSkip - skip the failed batch and continue.
+     * @param {function(object): void} view.onOpenFile - show one file's diff.
+     * @returns {React.ReactNode} the modal, or null when closed.
+     */
+    function renderSplitDialog({
+      t, split, onClose, onRetry, onGranularity, onEditBatch, onRemoveBatch, onAddBatch,
+      onMove, onRun, onResume, onSkip, onOpenFile,
+    }) {
+      if (split === null || split === undefined) return null
+      const phase = typeof split.phase === 'string' ? split.phase : 'ready'
+      const loading = phase === 'loading'
+      const running = phase === 'running'
+      const failed = phase === 'error'
+      const stopped = phase === 'stopped'
+      const editable = phase === 'ready'
+      const batches = Array.isArray(split.batches) ? split.batches : []
+      const unassigned = split.unassigned ?? { files: [], hunks: [] }
+      const targets = batches.map((batch, index) => ({
+        value: String(batch.id),
+        label: batch.title.trim() !== '' ? batch.title.trim() : t('split.batch', { index: index + 1 }),
+      }))
+      targets.push({ value: '-1', label: t('split.unassignedShort') })
+
+      /**
+       * One unit row: status, path, block summary, stats, and its move picker.
+       * @param {object} unit - file or hunk unit.
+       * @param {number} currentId - the batch id it sits in, or -1.
+       * @param {string} key - React key.
+       * @returns {React.ReactNode} the row.
+       */
+      const renderUnit = (unit, currentId, key) => {
+        const file = splitFileOf(split, unit.path)
+        const hunk = unit.kind === 'hunk'
+        const stats = hunk
+          ? splitBlockStatsOf(split, unit.path, unit.ids)
+          : { additions: Number(file.additions ?? 0), deletions: Number(file.deletions ?? 0) }
+        return h('div', { key, className: 'dshgc-split-unit' },
+          h('button', {
+            type: 'button',
+            className: 'dshgc-split-unit-main',
+            title: t('split.openDiff'),
+            disabled: running,
+            onClick: () => { if (typeof onOpenFile === 'function') onOpenFile(file) },
+          },
+            h('span', { className: `dshgc-code dshgc-code-${file.kind ?? 'modified'}`, 'aria-hidden': 'true' }, statusCode(file)),
+            h('span', { className: 'dshgc-split-unit-path' }, pathParts(unit.path, t)),
+            hunk ? h('span', { className: 'dshgc-split-unit-block' }, t('split.blocks', { ids: unit.ids.join(', ') })) : null,
+            h('span', { className: 'dshgc-split-unit-stat' }, `+${stats.additions} −${stats.deletions}`),
+          ),
+          h('select', {
+            className: 'dshgc-split-unit-move',
+            value: String(currentId),
+            'aria-label': t('split.moveTo'),
+            disabled: running || !editable,
+            onChange: event => { onMove(unit, Number(event.target.value)) },
+          }, ...targets.map(option => h('option', { key: option.value, value: option.value }, option.label))),
+        )
+      }
+
+      const renderBatch = (batch, index) => {
+        const units = splitUnitsOfBatch(batch)
+        return h('div', { key: `batch-${batch.id}`, className: 'dshgc-split-batch' },
+          h('div', { className: 'dshgc-split-batch-head' },
+            h('span', { className: 'dshgc-split-batch-no' }, String(index + 1)),
+            h('input', {
+              type: 'text',
+              className: 'dshgc-split-title-input',
+              value: batch.title,
+              placeholder: t('split.titlePlaceholder'),
+              disabled: !editable,
+              onChange: event => onEditBatch(batch.id, 'title', event.target.value),
+            }),
+            h('span', { className: 'dshgc-split-batch-count' }, t('split.unitCount', { count: units.length })),
+            h('button', {
+              type: 'button',
+              className: 'dshgc-split-remove',
+              title: t('split.removeBatch'),
+              'aria-label': t('split.removeBatch'),
+              disabled: !editable,
+              onClick: () => onRemoveBatch(batch.id),
+            }, '×'),
+          ),
+          h('textarea', {
+            className: 'dshgc-split-message',
+            rows: 2,
+            value: batch.message,
+            placeholder: t('split.messagePlaceholder'),
+            disabled: !editable,
+            spellCheck: false,
+            onChange: event => onEditBatch(batch.id, 'message', event.target.value),
+          }),
+          batch.reason !== '' ? h('div', { className: 'dshgc-split-reason' }, batch.reason) : null,
+          h('div', { className: 'dshgc-split-units' },
+            units.length === 0 ? h('div', { className: 'dshgc-split-empty' }, t('split.emptyBatch')) : null,
+            ...units.map((unit, at) => renderUnit(unit, batch.id, `unit-${batch.id}-${at}`)),
+          ),
+        )
+      }
+
+      const unassignedUnits = [
+        ...(Array.isArray(unassigned.files) ? unassigned.files.map(path => ({ kind: 'file', path })) : []),
+        ...(Array.isArray(unassigned.hunks)
+          ? unassigned.hunks.map(row => ({ kind: 'hunk', path: row.path, ids: [...row.ids], keys: [...row.keys] }))
+          : []),
+      ]
+      const warnings = Array.isArray(split.warnings) ? split.warnings : []
+      const built = splitPayloadOf(split)
+      const runnable = phase === 'ready' && built.ok === true
+
+      return h('div', {
+        className: 'dshgc-modal-mask',
+        role: 'dialog',
+        'aria-modal': true,
+        'aria-label': t('split.title'),
+        onClick: running ? undefined : onClose,
+        onKeyDown: event => { if (event.key === 'Escape' && !running && typeof onClose === 'function') onClose() },
+      },
+        h('div', { className: 'dshgc-modal dshgc-split-dialog', onClick: event => event.stopPropagation() },
+          h('div', { className: 'dshgc-split-head' },
+            h('div', { className: 'dshgc-split-heading' },
+              h('span', { className: 'dshgc-split-title' }, t('split.title')),
+              split.model !== '' ? h('span', { className: 'dshgc-split-model' }, t('split.model', { model: split.model })) : null,
+            ),
+            h('div', { className: 'dshgc-split-granularity' },
+              h('span', { className: 'dshgc-split-label' }, t('split.granularity')),
+              ...['file', 'hunk'].map(value => h('button', {
+                key: value,
+                type: 'button',
+                className: `dshgc-split-gran${split.granularity === value ? ' dshgc-split-gran-on' : ''}`,
+                'aria-pressed': split.granularity === value,
+                disabled: loading || running,
+                onClick: () => { if (split.granularity !== value) onGranularity(value) },
+              }, t(`split.granularity.${value}`))),
+            ),
+          ),
+          loading
+            ? h('div', { className: 'dshgc-split-loading' },
+              h('span', { className: 'dshgc-split-dot', 'aria-hidden': 'true' }),
+              t('split.loading'),
+            )
+            : failed
+              ? h('div', { className: 'dshgc-split-error' }, split.error)
+              : h('div', { className: 'dshgc-split-body' },
+                stopped ? h('div', { className: 'dshgc-split-stop' },
+                  h('div', { className: 'dshgc-split-stop-title' }, t('split.stopped', {
+                    index: (split.stopIndex ?? 0) + 1,
+                    message: split.error,
+                  })),
+                  h('div', { className: 'dshgc-split-stop-hint' }, t('split.stoppedHint', { done: split.doneCount ?? 0 })),
+                ) : null,
+                running ? h('div', { className: 'dshgc-split-running' },
+                  h('span', { className: 'dshgc-split-dot', 'aria-hidden': 'true' }),
+                  t('split.running', { total: split.progress?.total ?? batches.length }),
+                ) : null,
+                ...(batches.length === 0 ? [h('div', { className: 'dshgc-split-empty' }, t('split.noBatches'))] : []),
+                ...batches.map(renderBatch),
+                editable ? h('button', {
+                  type: 'button',
+                  className: 'dshgc-split-add',
+                  disabled: batches.length >= 8,
+                  title: batches.length >= 8 ? t('split.maxBatches') : undefined,
+                  onClick: onAddBatch,
+                }, `+ ${t('split.addBatch')}`) : null,
+                unassignedUnits.length > 0 ? h('div', { className: 'dshgc-split-unassigned' },
+                  h('div', { className: 'dshgc-split-unassigned-head' }, t('split.unassigned')),
+                  h('div', { className: 'dshgc-split-hint' }, t('split.unassignedHint')),
+                  ...unassignedUnits.map((unit, at) => renderUnit(unit, -1, `unassigned-${at}`)),
+                ) : null,
+                warnings.length > 0 ? h('details', { className: 'dshgc-split-warnings' },
+                  h('summary', null, t('split.warnings', { count: warnings.length })),
+                  ...warnings.map((warning, index) => h('div', { key: index, className: 'dshgc-split-warning' }, warning)),
+                ) : null,
+              ),
+          h('div', { className: 'dshgc-split-actions' },
+            h('button', {
+              type: 'button',
+              className: 'dshgc-secondary',
+              disabled: running,
+              onClick: onClose,
+            }, stopped ? t('split.close') : t('split.cancel')),
+            phase === 'ready' ? h('button', {
+              type: 'button',
+              className: 'dshgc-ghost',
+              disabled: running,
+              onClick: onRetry,
+            }, t('split.reanalyze')) : null,
+            phase === 'error' ? h('button', { type: 'button', className: 'dshgc-ghost', onClick: onRetry }, t('split.retry')) : null,
+            stopped ? h('button', { type: 'button', className: 'dshgc-ghost', onClick: onSkip }, t('split.skip')) : null,
+            stopped ? h('button', { type: 'button', className: 'dshgc-primary', onClick: onResume }, t('split.resume')) : null,
+            phase === 'ready' ? h('button', {
+              type: 'button',
+              className: 'dshgc-primary',
+              disabled: running || !runnable,
+              title: built.ok ? undefined : t(built.reason === 'message' ? 'split.needMessage' : 'split.noBatches'),
+              onClick: onRun,
+            }, t('split.run', { count: built.ok ? built.batches.length : 0 })) : null,
+          ),
+          phase === 'ready' && !built.ok
+            ? h('div', { className: 'dshgc-split-error' }, t(built.reason === 'message' ? 'split.needMessage' : 'split.noBatches'))
+            : null,
+          split.error !== '' && phase === 'ready' ? h('div', { className: 'dshgc-split-error' }, split.error) : null,
+        ),
+      )
     }
 
     /**
@@ -6379,6 +7165,18 @@ window.__ModuleLoader__.load({
       return icon([
         h('path', { d: 'M8 2.4 9.3 6l3.6 1.3-3.6 1.3L8 12.2 6.7 8.6 3.1 7.3l3.6-1.3z', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round' }),
         h('path', { d: 'M12.7 11.1l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5z', fill: 'currentColor', stroke: 'none' }),
+      ])
+    }
+
+    /** Split glyph: one stream fanning into two commits. */
+    function SplitIcon() {
+      return icon([
+        h('path', { d: 'M8 2.2v3.4', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
+        h('path', { d: 'M8 5.6c0 2.6-3.4 2.4-3.4 4.7v3.5', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
+        h('path', { d: 'M8 5.6c0 2.6 3.4 2.4 3.4 4.7v3.5', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
+        h('circle', { cx: 8, cy: 2.2, r: 1.1, fill: 'currentColor' }),
+        h('circle', { cx: 4.6, cy: 13.8, r: 1.1, fill: 'currentColor' }),
+        h('circle', { cx: 11.4, cy: 13.8, r: 1.1, fill: 'currentColor' }),
       ])
     }
 
@@ -7894,6 +8692,63 @@ window.__ModuleLoader__.load({
 .dshgc-seatseg-btn:hover:not(:disabled):not(.dshgc-seatseg-btn-on){color:var(--dsw-alias-label-primary)}
 .dshgc-seatseg-btn:disabled{cursor:default;opacity:.6}
 .dshgc-seatseg-btn-on{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-brand-primary)}
+/* AI split dialog: batches, editable messages, unit move pickers. */
+.dshgc-split-glyph{display:inline-flex;align-items:center}
+.dshgc-commit-actions{flex-wrap:wrap}
+.dshgc-split-dialog{width:min(780px,94%);height:min(680px,82%);max-height:82%;padding:14px;overflow:hidden}
+.dshgc-split-head{flex:none;display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap}
+.dshgc-split-heading{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
+.dshgc-split-title{font-weight:600;font-size:14px}
+.dshgc-split-model{font-size:11px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dshgc-split-granularity{display:flex;align-items:center;gap:4px;margin-left:auto}
+.dshgc-split-label{font-size:11px;color:var(--dsw-alias-label-tertiary);margin-right:2px}
+.dshgc-split-gran{height:26px;padding:0 9px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer;white-space:nowrap}
+.dshgc-split-gran:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}
+.dshgc-split-gran-on{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-interactive-bg-active)}
+.dshgc-split-gran:disabled{opacity:.5;cursor:default}
+.dshgc-split-body{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px;padding-right:2px}
+.dshgc-split-batch{flex:none;display:flex;flex-direction:column;gap:6px;padding:10px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1)}
+.dshgc-split-batch-head{display:flex;align-items:center;gap:8px}
+.dshgc-split-batch-no{flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:11px}
+.dshgc-split-title-input{flex:1 1 auto;min-width:0;height:26px;padding:0 7px;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;font-weight:500}
+.dshgc-split-title-input:hover:not(:disabled){border-color:var(--dsw-alias-border-l2)}
+.dshgc-split-title-input:focus{outline:none;border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-base)}
+.dshgc-split-title-input:disabled{opacity:.8}
+.dshgc-split-batch-count{flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary)}
+.dshgc-split-remove{flex:none;width:22px;height:22px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--dsw-alias-label-tertiary);font-size:15px;line-height:1;cursor:pointer}
+.dshgc-split-remove:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-state-error-primary)}
+.dshgc-split-remove:disabled{opacity:.4;cursor:default}
+.dshgc-split-message{width:100%;box-sizing:border-box;min-height:44px;resize:vertical;padding:6px 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:1.45}
+.dshgc-split-message:disabled{opacity:.85}
+.dshgc-split-reason{font-size:11px;color:var(--dsw-alias-label-tertiary);padding:0 2px}
+.dshgc-split-units{display:flex;flex-direction:column;gap:2px}
+.dshgc-split-unit{display:flex;align-items:center;gap:6px;min-width:0}
+.dshgc-split-unit-main{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:7px;padding:3px 6px;border:0;border-radius:5px;background:transparent;color:var(--dsw-alias-label-primary);font-size:12px;text-align:left;cursor:pointer}
+.dshgc-split-unit-main:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.dshgc-split-unit-main:disabled{cursor:default}
+.dshgc-split-unit-path{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dshgc-split-unit-block{flex:none;font-size:11px;color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-interactive-bg-active);padding:1px 5px;border-radius:4px;white-space:nowrap}
+.dshgc-split-unit-stat{flex:none;margin-left:auto;font-size:11px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dshgc-split-unit-move{flex:none;max-width:150px;height:24px;padding:0 4px;border:1px solid var(--dsw-alias-border-l2);border-radius:5px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary);font-size:11px}
+.dshgc-split-empty{font-size:11px;color:var(--dsw-alias-label-tertiary);padding:4px 6px}
+.dshgc-split-add{align-self:flex-start;padding:4px 10px;border:1px dashed var(--dsw-alias-border-l2);border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer}
+.dshgc-split-add:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-brand-primary)}
+.dshgc-split-add:disabled{opacity:.45;cursor:default}
+.dshgc-split-unassigned{flex:none;display:flex;flex-direction:column;gap:2px;padding:8px 10px;border:1px dashed var(--dsw-alias-border-l2);border-radius:8px}
+.dshgc-split-unassigned-head{font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary)}
+.dshgc-split-hint{font-size:11px;color:var(--dsw-alias-label-tertiary);line-height:1.5}
+.dshgc-split-warnings{font-size:11px;color:var(--dsw-alias-label-tertiary);flex:none}
+.dshgc-split-warnings summary{cursor:pointer}
+.dshgc-split-warning{padding:2px 0 2px 10px}
+.dshgc-split-actions{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding-top:2px}
+.dshgc-split-error{font-size:12px;color:var(--dsw-alias-state-error-primary);line-height:1.5;flex:none}
+.dshgc-split-loading,.dshgc-split-running{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dsw-alias-label-secondary);padding:10px 2px}
+.dshgc-split-dot{width:8px;height:8px;border-radius:50%;background:var(--dsw-alias-brand-primary);animation:dshgc-split-pulse 1s ease-in-out infinite}
+@keyframes dshgc-split-pulse{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
+.dshgc-split-stop{flex:none;padding:8px 10px;border-radius:7px;border:1px solid var(--dsw-alias-state-warn-primary);background:var(--dsw-alias-bg-layer-2)}
+.dshgc-split-stop-title{font-size:12px;color:var(--dsw-alias-state-error-primary);font-weight:500}
+.dshgc-split-stop-hint{font-size:11px;color:var(--dsw-alias-label-secondary);margin-top:3px}
+.dshgc-narrow .dshgc-split-unit-move{max-width:96px}
 `
 
     return {
