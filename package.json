@@ -1,6 +1,6 @@
 {
   "name": "dsh-commit-plugin",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "description": "Sidebar changes panel with per-file diff and selective git commit for DeepSeek Harness.",
   "license": "MIT",
