@@ -15,6 +15,8 @@
 #
 # 发布目标 registry 默认是 npmjs, 与本机 ~/.npmrc 无关: 国内常用 npmmirror 只做只读同步,
 # 发上去不会出现在 npmjs, 且镜像有延迟会让重发检查失效。
+#
+# 未登录 npm 时脚本会自动执行 npm login --registry <registry>; --dry-run 只预览, 不强制登录。
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -31,7 +33,7 @@ while [[ $# -gt 0 ]]; do
     --otp=*)     OTP_ARG="${1#*=}"; shift ;;
     --skip-tests) SKIP_TESTS=1; shift ;;
     --dry-run)   DRY_RUN=1; shift ;;
-    -h|--help)   sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)   sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
     *)           die "未知参数: $1 (用 ./release.sh --help 查看用法)" ;;
   esac
 done
@@ -69,8 +71,21 @@ if ! grep -Eq "^## ${VERSION} .*已发布" ROADMAP.md; then
 fi
 
 # ---------- 检查 3: 登录身份与版本未被占用 ----------
-WHOAMI="$(npm whoami --registry "$REGISTRY" 2>/dev/null)" \
-  || die "npm 未登录或无法访问 ${REGISTRY}, 先执行: npm login --registry $REGISTRY"
+# 未登录时直接进入 npm 自己的登录流程, 不再让用户退出脚本手动执行。
+if ! WHOAMI="$(npm whoami --registry "$REGISTRY" 2>/dev/null)"; then
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    WHOAMI="未登录"
+    echo "警告: npm 未登录 ${REGISTRY}; --dry-run 不发布, 跳过登录" >&2
+  else
+    [[ -t 0 ]] || die "npm 未登录, 且当前不是交互式终端, 无法自动登录; 先执行: npm login --registry $REGISTRY"
+    info "npm 未登录 ${REGISTRY}, 自动执行登录流程…"
+    npm login --registry "$REGISTRY" \
+      || die "npm 登录失败或已取消; 重试: npm login --registry $REGISTRY"
+    WHOAMI="$(npm whoami --registry "$REGISTRY" 2>/dev/null)" \
+      || die "npm 登录后仍无法确认身份; 检查 ${REGISTRY} 的连通性或重新运行"
+    info "登录成功: ${WHOAMI}"
+  fi
+fi
 if npm view "dsh-commit-plugin@${VERSION}" version --registry "$REGISTRY" >/dev/null 2>&1; then
   die "${REGISTRY} 上已存在 ${VERSION}, 版本号不能重复发布 (先 bump 版本)"
 fi

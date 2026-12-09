@@ -281,7 +281,8 @@ GitHub 仓库的包，保留 package.json 里的 `repository` 字段就会被自
 
 改完功能要在 `CHANGELOG.md` 的 `## [未发布]` 里补一条，发版时把那段改成
 `## [x.y.z] - YYYY-MM-DD`，`package.json` 的 `version` 与它对齐，然后跑 `./release.sh`
-（检查 → 测试 → 发布 → 打 tag → 推送）。
+（检查 → 测试 → 发布 → 打 tag → 推送）。脚本发现未登录 npm 时会自动执行
+`npm login --registry <registry>`；`--dry-run` 只预览，不强制登录。
 
 ## 文件
 

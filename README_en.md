@@ -377,7 +377,9 @@ field gets the plugin listed there; the other index, `realguan/dsh-plugin-market
 request adding an entry.
 
 After a change, add a line under `## [未发布]` in `CHANGELOG.md`; at release time rename that
-heading to `## [x.y.z] - YYYY-MM-DD` and match `version` in `package.json` to it.
+heading to `## [x.y.z] - YYYY-MM-DD` and match `version` in `package.json` to it, then run
+`./release.sh` (check → tests → publish → tag → push). When it finds no npm session it runs
+`npm login --registry <registry>` itself; `--dry-run` skips that because it publishes nothing.
 
 ## Files
 
