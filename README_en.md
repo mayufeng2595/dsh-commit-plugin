@@ -134,13 +134,26 @@ The panel in practice — the file list and the two-pane diff:
     are not offered a block split; and when **amend last commit** is ticked the block rail does not
     appear (a partial commit only adds a commit, never folds into the last one). The whole process
     only reads your repository and **never touches your real index or working tree**: a temporary
-    index stages just the ticked blocks, and the commit is written from it.
+    index stages just the ticked blocks, and the commit is written from it. After the commit, only
+    the index entries for the paths it touched follow the new `HEAD` (otherwise their old blobs would
+    keep showing as staged); every other staged entry and every working-tree file stays as it was.
 22. The branch popup's **Unstash…** opens the stash list: every `stash@{n}` with its message, source
     branch and time, as many entries as there are. Each row can **Apply** (restore the change and
     keep the stash), **Pop** (restore it and drop that entry), **Drop** (throw the entry away after a
     confirmation) or **View contents** (fold a read-only patch out under the row). The newest stash
     is no longer the only reachable one; the number used to restore is the one shown in the list,
     and the list re-reads itself after every action.
+23. Beside the commit box, **Split with AI** hands the checked files (or every pending change when
+    none are checked) to the host's default model and groups them into at most eight commits, one
+    topic per commit. The dialog shows each batch's title, message and changes for review: messages
+    are editable, a whole batch can be deleted, and each unit's picker moves that file or block into
+    another batch or into **Unassigned**; unassigned changes are not committed. The granularity
+    toggles between **By file** and **By change block**, re-analysing on a switch, and separated
+    blocks of the same file can land in different batches. Confirming is the only way anything is
+    written: **Commit N batches** runs them in order, and a batch that fails stops the run and says
+    how many already landed, leaving **Continue**, **Skip this batch** and **Analyse again** as the
+    ways forward. When the diff exceeds the analysis budget only its head is read, and the dialog
+    says so.
 
 The history view in practice — branch graph, log filters and a commit's diff:
 
@@ -196,6 +209,8 @@ replaces the complete `config`.
 | `agentCommit` | `confirm` | `forbid` registers no `git_commit` tool; `confirm` routes every agent commit through DSH's approval prompt; `allow` commits directly. |
 | `gitBinary` | `git` | Executable used for every git call. |
 | `maxDiffChars` | `409600` | Largest diff returned to the panel; longer text is clipped with a truncation marker. |
+| `splitGranularity` | `file` | Default granularity for Split with AI: `file` groups whole files, `hunk` groups change blocks; the dialog can switch and re-analyse. |
+| `splitBudgetChars` | `24000` | Diff characters one split analysis may send to the model; over that it degrades to whole → head slice → name and numstat only. |
 | `initBranch` | `main` | Branch name the create-repository action starts on. |
 | `initScaffold` | `true` | Write the starter `.gitignore` when creating a repository; existing files are never overwritten. |
 
@@ -226,7 +241,7 @@ never runs `git add -A` outside the selected paths.
 - Dragging either divider writes one CSS variable inside a single `requestAnimationFrame` callback
   and skips React re-rendering, so thousands of rows or diff lines follow the cursor without
   stuttering.
-- The HTTP surface is `POST /dsh-git-commit/api/<status|preview|diff|commit|generate|discover|init|read|
+- The HTTP surface is `POST /dsh-git-commit/api/<status|preview|diff|commit|generate|split-plan|split-commit|discover|init|read|
   write|rollback|unstage|resolve|gitignore|config|branches|fetch|pull|push|checkout|branch|tag|merge|cherryPick|revert|reset|rebase|compare|log|show|
   tracking|stash|remotes|remote|cancel>` on DSH's own web server, JSON-only. Every request passes DSH's
   admission check first: the route registers with `auth: 'required'`, so the host's web service
@@ -281,7 +296,9 @@ never runs `git add -A` outside the selected paths.
   block-level partial commit: on a temporary index (a `GIT_INDEX_FILE` copy seeded by `read-tree
   HEAD`) it pastes in just the ticked blocks with `git apply --cached --unidiff-zero`, adds the
   remaining whole files as usual, then commits that temporary index with no pathspec, so the real
-  index and working tree are never touched. Block ids follow the preview's `-U0` order and the host
+  index and working tree are untouched while the commit is built. After it lands, only the index
+  entries for the paths it committed are re-pointed at the new `HEAD`; every other staged entry is
+  left alone. Block ids follow the preview's `-U0` order and the host
   re-checks them before committing: a file edited in the meantime is refused with `stale-hunks`, an
   empty `ids` with no whole file fails with `nothing-to-commit`, and `hunks` together with `amend`
   fails with `hunks-amend` (a partial commit only adds a commit, it never folds into the last one).
@@ -295,6 +312,21 @@ never runs `git add -A` outside the selected paths.
   name it created; with an existing upstream, pushing to another name affects that push only and
   leaves the tracking link alone. `merge` with `squash: true` runs
   `git merge --squash`, and its `action: 'abort'` returns the squashed changes to the working tree.
+- **Split with AI**: `split-plan` only reads the repository and calls the host's default model; it
+  stages and commits nothing. It reads each file's diff at the requested `granularity` (`file` /
+  `hunk`, default `splitGranularity`) and trims it to `splitBudgetChars` in stages (full text → head
+  slice → file name and numstat), asking the model for one JSON object. The answer is validated
+  against the change set that was actually sent: unknown paths, out-of-range block ids and duplicate
+  assignments are dropped into `warnings`, files or blocks no batch claimed go to `unassigned`, and
+  an answer that cannot be parsed degrades to one batch holding every change (the plain commit).
+  The answer carries `{ granularity, model, budget, files, batches, unassigned, warnings }`, where
+  `files[].blocks` (with a stable `key` per block) exists only in hunk mode. `split-commit` takes the
+  batches the dialog confirmed (`message` plus `files` / `hunks: [{ path, ids, keys }]`), re-reads
+  `status` before every batch and stops when a path vanished, turned conflicted, or a block no longer matches; a hunk batch first translates its keys
+  into the current diff's block ids and then uses the temporary-index partial commit, so a later
+  batch still finds its blocks after an earlier batch moved `HEAD`. A failure stops the run and
+  answers `{ commits, stopped, remaining, status }`; landed commits are never redone. `split-commit`
+  is the only write entry point — `split-plan` never commits.
 - The `config` route answers the `placement` the Host currently resolves, so a client that cannot
   reach the configuration form still mounts in the right seat.
 - The URL prefix and the browser-side storage keys still read `dsh-git-commit`; they predate the
@@ -313,6 +345,9 @@ never runs `git add -A` outside the selected paths.
   have not stored answers `needsAuth` and the panel points at **管理远程** instead of failing
   quietly.
 - Agent `bash` edits are not marked **本会话修改** (only the dedicated file tools are attributed).
+- **AI generate commit message** and **Split with AI** send the relevant diff to the host's default
+  model; with no model or a failed call they show the reason only, and manual typing and commits keep
+  working.
 - The panel reflects the working tree relative to `HEAD`. Conflicts are listed and the banner offers
   to continue or abort the open operation; a conflicted file can be settled in one click with
   **Accept Yours** / **Accept Theirs**, which stages that side. There is no three-way merge view, so

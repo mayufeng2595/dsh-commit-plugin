@@ -85,11 +85,20 @@
     留在工作区下次再提交；其余勾选的文件仍按整个文件提交。这套勾选只在页内比对里有效：重命名文件、
     冲突文件、改动太多被截断的文件、单块文件不提供按块拆分；勾了**修改上次提交**时也不会出现按块勾选
     （部分提交只新增提交，不并入上次提交）。整个过程只读你的仓库，**不会改动你真实的暂存区和工作区**：
-    原本已暂存的文件、工作区里没勾选的改动都原样保留。
+    原本已暂存的文件、工作区里没勾选的改动都原样保留。提交成功后，索引里只有这次涉及的那几个
+    文件会跟着对齐到新 `HEAD`（否则旧内容会一直显示成「已暂存」），其它暂存内容和所有工作区
+    文件都不动。
 22. 分支弹层的**恢复暂存…**打开暂存列表：逐条列出 `stash@{n}`、说明、来源分支和时间，最多显示
     全部条目；每行可以直接**应用**（恢复改动并保留这条暂存）、**弹出**（恢复并删除这条暂存）、
     **删除**（丢弃这条暂存，先弹确认）或**查看内容**（在行下方展开只读补丁）。不再只能操作最近
     一条；恢复用的编号就是列表里的编号，列表在每次操作后自动重读。
+23. 提交框旁新增 **AI 拆分提交**：把当前勾选的文件（一个都没勾时取全部未提交改动）交给宿主默认
+    模型分析，按「一次提交只做一件事」拆成最多 8 个批次。弹层里逐批核对标题、提交说明和改动：
+    说明可以直接改，可以删除整批，也可以用每项右侧的下拉把文件或改动块移到别的批次或**未分配**；
+    未分配的改动不会提交。粒度在**按文件**和**按改动块**之间切换，切换会重新分析；同一个文件里
+    分得开的改动块可以分到不同批次。确认是唯一落库入口，点**确认并提交**之后才逐批执行；中途某批
+    失败会停下并说明前几批已经落库，可以继续剩余批次、跳过失败的一批，或重新分析。差异超过分析
+    预算时只读取前面一部分，弹层里会如实提示。
 
 历史视图的实际样子——分支示意图、日志筛选与提交 diff：
 
@@ -139,6 +148,8 @@
 | `agentCommit` | `confirm` | `forbid` 不注册 `git_commit` 工具；`confirm` 让 Agent 的每次提交都走 DSH 的审批提问；`allow` 直接提交。 |
 | `gitBinary` | `git` | 每次 git 调用使用的可执行文件。 |
 | `maxDiffChars` | `409600` | 返回给面板的最大 diff 长度，更长的文本会被截断并留下截断标记。 |
+| `splitGranularity` | `file` | AI 拆分提交的默认粒度：`file` 按整个文件，`hunk` 按改动块；弹层里可以随时切换并重新分析。 |
+| `splitBudgetChars` | `24000` | 一次拆分分析最多发给模型的 diff 字符数；超出后按「全文 → 头部片段 → 仅文件名和 numstat」逐级截断。 |
 | `initBranch` | `main` | 创建仓库操作使用的起始分支名。 |
 | `initScaffold` | `true` | 创建仓库时写入起步的 `.gitignore`；已有文件绝不覆盖。 |
 
@@ -160,7 +171,8 @@ Agent 工具提交的是会话当前的工作目录：不传 `paths` 就是所�
   仅当文件在工作区有两块以上可选改动时给出，否则为 `null`。`commit` 带 `hunks`（形如
   `[{ path, ids }]`）时走块级部分提交：在临时索引上（`GIT_INDEX_FILE` 指向 `read-tree HEAD` 的副本）
   用 `git apply --cached --unidiff-zero` 只贴入勾选的块、其余整文件照常 `git add`，再无 pathspec 提交
-  这份临时索引——真实的索引与工作区全程不动。块序号按预览时的 `-U0` 顺序，提交前 Host 会重新核对，
+  这份临时索引——提交前真实的索引与工作区全程不动；提交成功后只把本次涉及路径的索引记录对齐到
+  新 HEAD，其它暂存内容保持不动。块序号按预览时的 `-U0` 顺序，提交前 Host 会重新核对，
   文件在此期间被改动导致块对不上时报 `stale-hunks`；`ids` 为空且没有整文件时报 `nothing-to-commit`；
   `hunks` 与 `amend` 同时出现报 `hunks-amend`（部分提交只新增提交，不并入上次提交）。
 - diff 的改动块按相似度配对，不按出现顺序硬凑：删除行和新增行只有足够相似才算同一处修改，
@@ -172,7 +184,7 @@ Agent 工具提交的是会话当前的工作目录：不传 `paths` 就是所�
 - 两条分隔条的拖动只在一个 `requestAnimationFrame` 回调里写一个 CSS 变量，不走 React 重渲染，
   所以几千行的列表和 diff 也能贴着光标走。
 - HTTP 接口是 DSH 自带 web 服务上的
-  `POST /dsh-git-commit/api/<status|preview|diff|commit|generate|discover|init|read|write|rollback|
+  `POST /dsh-git-commit/api/<status|preview|diff|commit|generate|split-plan|split-commit|discover|init|read|write|rollback|
   unstage|resolve|gitignore|config|branches|fetch|pull|push|checkout|branch|tag|merge|cherryPick|revert|reset|rebase|compare|log|show|tracking|stash|
   remotes|remote|cancel>`，只接受 JSON。每个请求先过 DSH 的准入校验：路由按 `auth: 'required'`
   注册，由宿主的 web 服务在派发前鉴权，插件再调用 `ctx.connection` 的 `requestRejection`
@@ -217,6 +229,18 @@ Agent 工具提交的是会话当前的工作目录：不传 `paths` 就是所�
   已有上游时指定别的名字只影响这一次、不改跟踪关系；
   `merge` 的
   `squash: true` 走 `git merge --squash`，此时 `action: 'abort'` 会把已 squash 的改动退回工作区。
+- **AI 拆分提交**：`split-plan` 只读仓库并调用宿主默认模型，不暂存也不提交。它按 `granularity`
+  （`file` / `hunk`，缺省取 `splitGranularity`）读取逐文件 diff，按 `splitBudgetChars` 做分级截断
+  （全文 → 头部片段 → 仅文件名和 numstat），要求模型只回一个 JSON 对象；回答会按实际发送的改动集
+  校验，未知路径、越界块号和重复分配被丢掉并记进 `warnings`，没人认领的文件或块进 `unassigned`，
+  完全无法解析时降级成一个装下全部改动的批次（等价整体提交）。成功后返回
+  `{ granularity, model, budget, files, batches, unassigned, warnings }`，其中 `files` 带 hunk 级
+  才有的 `blocks`（含 `key`，串行执行时用来找回同一个块）。`split-commit` 接收弹层确认后的
+  `batches`（`message` 加 `files` / `hunks: [{ path, ids, keys }]`），每批执行前重新读 `status`，
+  路径消失、变成冲突或改动块对不上就停下；hunk 批次先把 `keys` 翻译成当前 diff 里的块号再走临时索引部分提交，因此
+  前面批次移动 `HEAD` 后，后面批次仍能找对自己的块。任一批失败即停并返回
+  `{ commits, stopped, remaining, status }`，已落库的批次不会重来。`split-commit` 是唯一写入入口，
+  `split-plan` 本身永远不提交。
 - `config` 接口返回 Host 当前解析出的 `placement`，所以即使客户端拿不到配置表单，也能把面板挂到
   正确的位置。
 - URL 前缀和浏览器侧的存储键名仍然写作 `dsh-git-commit`：它们早于 `dsh-commit-plugin` 这个名字，
@@ -230,6 +254,8 @@ Agent 工具提交的是会话当前的工作目录：不传 `paths` 就是所�
   在**管理远程**里填用户名和访问令牌；ssh 远程归本机 git 环境管，这里没有 SSH agent 界面，git
   也不会弹密码提问——没存过凭据的远程返回 `needsAuth`，面板提示你去填，而不是静默失败。
 - Agent 用 `bash` 改的文件不会标**本会话修改**（只有专门的文件工具会被归属）。
+- **AI 生成提交说明**和**AI 拆分提交**会把相关差异发给宿主配置的默认模型；没有可用模型或
+  调用失败时只提示原因，手动输入和提交不受影响。
 - 面板反映的是相对 `HEAD` 的工作区状态。冲突会列出来，横幅也提供继续或中止；冲突文件可以右键
   一键采用我方或对方（自动暂存），但没有三方合并视图，需要逐行看两边时仍要自己开编辑器。
   采用我方后若内容与 `HEAD` 相同，就没有可勾选的改动，用横幅的继续收尾合并。

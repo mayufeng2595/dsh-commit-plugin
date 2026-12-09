@@ -91,7 +91,7 @@
       附注说明、删除只删本地、按远程推送、标签行二级菜单齐全；smoke 的 tag 段与 render 的
       branchActions 断言已覆盖，本次只是核对并补勾。）
 
-## 0.6.0 — AI 拆分提交
+## 0.6.0 — AI 拆分提交（已发布 2026-12-09）
 
 目标：解决「攒了一批改动才提交，一次 commit 说不清」的痛点——AI 分析待提交内容，
 拆成多个批次，用户在确认框里核对每批的文件与说明后逐批落库。
@@ -101,28 +101,53 @@
 - 拆分粒度到 hunk 级，同文件混两个主题的改动一并拆开提交；
 - 粒度做成配置项，文件级 / hunk 级由用户自选。
 
-- [ ] **Spike：llm 通道验证**：Host 侧 `inject: ['webServer', 'llm']`，最小接口喂固定
+- [x] **Spike：llm 通道验证**：Host 侧 `inject: ['webServer', 'llm']`，最小接口喂固定
       diff 调 `ctx.llm.stream`，确认调用契约（provider/model 默认值取法、AbortSignal
       取消、超时行为）与 JSON 输出解析方式。不进 changelog。
-- [ ] **hunk 解析基建**：把现有 unified diff 解析（index.js `parseUnifiedRows`）扩展为可
+      （0.4.0 的 `generate` 已把通道跑通并覆盖在 SMOKE11：`ctx.get('llm')` 逐请求取、
+      `agentDefaultModel.currentSelection()` 取默认模型、`resolveModelInfo` 取最低推理档、
+      `AbortController` 超时、`text-delta` 拼装；0.6.0 的 JSON 解析在其上做容错提取。）
+- [x] **hunk 解析基建**：把现有 unified diff 解析（index.js `parseUnifiedRows`）扩展为可
       回写：按选中块用 `git apply --cached` 生成部分暂存索引，工作区不动。是拆分与
       0.4.0「部分暂存」的共同底座。验收：smoke 覆盖同文件两块只暂存其一、重命名文件
       整块处理。
-- [ ] **拆分方案接口**：新增 `POST split-plan`：复用 `statusOf` + 逐文件 diff → 组装
+      （0.4.0 已完成临时索引回写；本次抽出 `zeroHunksOf` 统一 -U0 解析并给每块生成稳定
+      `key`，供串行执行器在 HEAD 移动后重新找块；SMOKE12 覆盖两块取其一、重命名整块。
+      顺带修掉块级提交后真实索引仍停在旧 blob、面板显示成「已暂存」的问题：现在只把本次
+      提交涉及的路径回写成新 HEAD，其它暂存内容和整个工作区不动。）
+- [x] **拆分方案接口**：新增 `POST split-plan`：复用 `statusOf` + 逐文件 diff → 组装
       prompt（分级截断：全文 → 头部片段 → 仅文件名+numstat，总预算进配置）→ 调模型 →
       返回 `{ batches: [{ title, message, files | hunks, reason }], warnings }`；解析失败
       降级为单批（等价现在的整体提交）。粒度按配置项取文件级或 hunk 级。
       验收：smoke 覆盖干净拆分、非法 JSON 降级、超大 diff 截断三条路径。
-- [ ] **批次确认弹层**：提交旁加「AI 拆分提交」按钮 → 调 `split-plan`（loading 可取消，
+      （2026-12-09 完成：只读接口，返回 `granularity/model/budget/files/batches/unassigned/
+      warnings`；模型答案按实际发送的改动集校验，未知路径、越界块号、重复分配进 `warnings`，
+      没人认领的进 `unassigned`，无法解析时整批降级；SMOKE13 覆盖文件级、hunk 级、非法
+      JSON、模型漏项和 4000 字符预算截断。没走 `inject: ['llm']`，沿用 0.4.0 的逐请求
+      `ctx.get('llm')` 以便无模型部署干净返回 503。）
+- [x] **批次确认弹层**：提交旁加「AI 拆分提交」按钮 → 调 `split-plan`（loading 可取消，
       走现有 cancel 机制）→ 弹层内批次列表（标题与说明可编辑）+ 文件/hunk 勾选，支持
       批次间移动、移出所有批次、删整批；点文件复用 preview 看 diff。确认是唯一落库入口，
       永不自动提交。验收：client-smoke 断言参数传递；render 断言弹层渲染与移动交互。
-- [ ] **串行执行器**：按确认后批次逐个提交——文件级复用 `commit`（pathspec 提交），
+      （2026-12-09 完成：面板底部新增按钮与整层弹窗；loading 用 AbortController 取消；
+      每批标题/说明可改，每个文件或改动块用下拉在批次间移动或移出到「未分配」，可删整批、
+      加空批；点单位复用 `openPreview`。载荷与移动逻辑是纯函数，render 断言弹层结构、
+      下拉数量、未分配区、粒度标记和缺说明时禁用提交；client-smoke 只做挂载，参数传递
+      断言落在 render 的 `splitPayloadOf`。）
+- [x] **串行执行器**：按确认后批次逐个提交——文件级复用 `commit`（pathspec 提交），
       hunk 级走「`git apply --cached` 部分暂存 → `git commit`（不带 pathspec）」。
       每批执行前 re-status，文件状态变了暂停供选择（重新分析/跳过/照常）；任一批失败即停，
       报告进度并可续跑。验收：smoke 覆盖预置 staged 文件不被误提交、中途失败停止后续批。
-- [ ] **配置项**：拆分粒度（文件级 / hunk 级，默认文件级）、分析预算（diff 字符上限）、
+      （2026-12-09 完成：新增 `split-commit`，逐批 `pendingOf` 复核；hunk 批先用块 `key`
+      把计划里的块号翻译成当前 diff 的块号，再走既有 `commitHunksOf`。失败返回
+      `{ commits, stopped, remaining, status }` 而不是抛错，弹层据此提供「继续剩余批次 /
+      跳过这一批 / 重新分析」。SMOKE14 覆盖预置 staged 不误提交、中途失败不跑后续批、
+      续跑、hunk 两批先后落库与过期 key 停下。）
+- [x] **配置项**：拆分粒度（文件级 / hunk 级，默认文件级）、分析预算（diff 字符上限）、
       生成语言跟随界面。同步 README / README_en 的设置说明。
+      （2026-12-09 完成：`splitGranularity` 默认 `file`、`splitBudgetChars` 默认 24000
+      （下限 4000、上限 200000）；弹层可临时切换粒度并重新分析；语言由面板按当前界面
+      传给 Host。两份 README 的配置表、接口路径和内部说明已同步。）
 
 ## 待排期（Backlog）
 
@@ -137,6 +162,8 @@
 
 ## 已发布
 
+- **0.6.0**（2026-12-09）：AI 拆分提交（文件级 / 改动块级，确认后逐批提交），以及块级提交后
+  索引跟随新 HEAD、拆分块 key 不受行号偏移影响的修复。
 - **0.5.0**（2026-12-08）：推送对话框可改远端分支名（改完确认，远端无同名分支或无冲突才放行）、
   冲突文件一键采用我方/对方、stash 按序号应用/弹出/删除；顺带修掉合并冲突后无法提交。
 - **0.4.0**（2026-12-08）：按改动块部分提交、最近提交说明历史、AI 生成提交说明，
