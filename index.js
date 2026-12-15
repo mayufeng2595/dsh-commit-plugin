@@ -14,10 +14,10 @@
  * table, and each names its own target explicitly.
  *
  * Every request passes the host's admission check before it is dispatched: the
- * route declares `auth: 'required'` for hosts that authorize at registration,
- * and `ctx.connection` is asked directly for hosts that do not. This plugin's
- * own same-origin fence runs on top of that, and is the only gate on a host
- * that offers neither.
+ * route declares `auth: 'required'` for hosts that authorize at registration
+ * and hand the admitted Peer to the handler, and `ctx.connection` is asked
+ * directly only on hosts that do not. This plugin's own same-origin fence runs
+ * on top of that, and is the only gate on a host that offers neither.
  *
  * The same commit routine backs the optional `git_commit` agent tool. Its
  * permission mode is deployment configuration: `forbid` registers no tool,
@@ -108,7 +108,7 @@ export function apply(ctx, config) {
     // Hosts from 0.2.3 on authorize at dispatch and default this to 'required';
     // stating it keeps the intent readable, and older routers ignore the field.
     auth: 'required',
-    handler: (req, res) => { void handleRequest(req, res, settings, touchedBySession, ctx) },
+    handler: (req, res, peer) => { void handleRequest(req, res, settings, touchedBySession, ctx, peer) },
   }), 'dsh-git-commit: git routes')
 
   ctx.effect(() => ctx.on('tools/result', (exec, result) => {
@@ -203,10 +203,12 @@ function isVolatileRef(value) {
  * @param {object} settings - normalized row configuration.
  * @param {Map<string, Set<string>>} touchedBySession - session-touched paths.
  * @param {import('@deepseek-ai/cordis').Context} ctx - host context for logging.
+ * @param {object} [peer] - the Peer the host admits a route handler with; a
+ *   host that passes one already authorized the request.
  * @returns {Promise<void>} settles after the response is written.
  */
-async function handleRequest(req, res, settings, touchedBySession, ctx) {
-  const rejection = admissionRejection(ctx, req)
+async function handleRequest(req, res, settings, touchedBySession, ctx, peer) {
+  const rejection = admissionRejection(ctx, req, peer)
   if (rejection !== undefined) {
     const reason = rejection === 401 ? 'unauthorized' : 'forbidden'
     sendJson(res, rejection, fail(reason, reason))
@@ -323,10 +325,14 @@ async function handleRequest(req, res, settings, touchedBySession, ctx) {
  *
  * @param {import('@deepseek-ai/cordis').Context} ctx - host plugin context.
  * @param {import('node:http').IncomingMessage} req - request.
+ * @param {object} [peer] - the admitted Peer the host passed to the handler.
  * @returns {number | undefined} the status to refuse with, or undefined to serve.
  */
-function admissionRejection(ctx, req) {
-  const host = hostRejection(ctx, req)
+function admissionRejection(ctx, req, peer) {
+  // A Peer means the host's own route admission already ran. Asking
+  // `ctx.connection` again would make its traceable proxy resolve nested
+  // services against this plugin's inject set, which fails closed on 0.3.0.
+  const host = peer === undefined ? hostRejection(ctx, req) : undefined
   if (host === 401 || host === 403) return host
   // Whatever the host said, a request this plugin cannot place is not served.
   if (!isTrusted(req)) return 403

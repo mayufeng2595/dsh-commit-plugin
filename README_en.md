@@ -13,7 +13,8 @@ use the Host scans the workspace directory (breadth-first, bounded: depth ≤ 4,
 up to 60 projects, dependency and build folders skipped), caches the answer per workspace for a
 minute, and hides the tab whenever a finished scan found nothing. The footer's **项目 / Project**
 selector lists exactly those repositories, so every independent sub-project inside one workspace
-directory is there and commits on its own.
+directory is there and commits on its own. It also supports AI-generated commit messages and
+splitting commits with AI.
 
 It also exposes an optional `git_commit` agent tool. The agent's permission is deployment
 configuration: `forbid`, `confirm` (default), or `allow`.
@@ -121,12 +122,7 @@ The panel in practice — the file list and the two-pane diff:
     commit messages most recently used in this project, newest first, deduplicated, up to 20, and
     clicking one fills it back into the box. History is stored in the browser per project, so like
     the draft it never leaks across projects; a message is only recorded once its commit succeeds.
-20. Beside the message box there is also **AI generate commit message**: it reads the diff of the
-    currently checked files, hands it to the host's default model to write one Conventional Commits
-    subject, and drops the answer into the box, where you can still edit it. Clicking the button
-    again while it is generating aborts, leaving an existing message untouched. No usable model, a
-    model error, or a timeout each show a single reason line and manual typing stays available.
-21. Open a file's in-panel diff and, when the working tree has **two or more separated changes** in
+20. Open a file's in-panel diff and, when the working tree has **two or more separated changes** in
     that file, a column of checkboxes floats on the diff's right, one per change (one change block).
     **Untick** a few and the commit lands only the ticked changes; the unticked ones stay in the
     working tree for a later commit, while every other checked file still commits whole. The ticking
@@ -137,24 +133,12 @@ The panel in practice — the file list and the two-pane diff:
     index stages just the ticked blocks, and the commit is written from it. After the commit, only
     the index entries for the paths it touched follow the new `HEAD` (otherwise their old blobs would
     keep showing as staged); every other staged entry and every working-tree file stays as it was.
-22. The branch popup's **Unstash…** opens the stash list: every `stash@{n}` with its message, source
+21. The branch popup's **Unstash…** opens the stash list: every `stash@{n}` with its message, source
     branch and time, as many entries as there are. Each row can **Apply** (restore the change and
     keep the stash), **Pop** (restore it and drop that entry), **Drop** (throw the entry away after a
     confirmation) or **View contents** (fold a read-only patch out under the row). The newest stash
     is no longer the only reachable one; the number used to restore is the one shown in the list,
     and the list re-reads itself after every action.
-23. Beside the commit box, **Split with AI** hands the checked files (or every pending change when
-    none are checked) to the host's default model and groups them into at most eight commits, one
-    topic per commit. The dialog shows each batch's title, message and changes for review: messages
-    are editable, a whole batch can be deleted, and each unit's picker moves that file or block into
-    another batch or into **Unassigned**; unassigned changes are not committed. The granularity
-    toggles between **By file** and **By change block**, re-analysing on a switch, and separated
-    blocks of the same file can land in different batches. Confirming is the only way anything is
-    written: **Commit N batches** runs them in order, and a batch that fails stops the run and says
-    how many already landed, leaving **Continue**, **Skip this batch** and **Analyse again** as the
-    ways forward. When the diff exceeds the analysis budget only its head is read, and the dialog
-    says so.
-
 The history view in practice — branch graph, log filters and a commit's diff:
 
 ![Commit history: branch graph, filters and commit diff](docs/commit-history.jpg)
@@ -245,10 +229,12 @@ never runs `git add -A` outside the selected paths.
   write|rollback|unstage|resolve|gitignore|config|branches|fetch|pull|push|checkout|branch|tag|merge|cherryPick|revert|reset|rebase|compare|log|show|
   tracking|stash|remotes|remote|cancel>` on DSH's own web server, JSON-only. Every request passes DSH's
   admission check first: the route registers with `auth: 'required'`, so the host's web service
-  authenticates it before dispatch, and the plugin additionally calls `ctx.connection`'s
-  `requestRejection` (`admit` from 0.2.3 on). On top of that the plugin keeps its own same-origin
-  fence, so a host check that is missing, throws, or answers outside its documented shape is a
-  refusal rather than a pass. Branch and sync routes answer with a fresh `status`, so the panel needs
+  authenticates it before dispatch. Hosts from 0.2.3 on hand the admitted Peer to the handler, and
+  the plugin trusts that verdict instead of asking `ctx.connection` again; only earlier hosts,
+  which pass no Peer, get the extra `requestRejection` (`admit` from 0.2.3 on) call. On top of that
+  the plugin keeps its own same-origin fence, so a cross-site request is a refusal; where the
+  plugin does ask the host, a missing, throwing or unexpected answer is a refusal too. Branch and
+  sync routes answer with a fresh `status`, so the panel needs
   no extra round trip.
 - The `remote` route probes every new or retargeted URL with `git ls-remote --heads` and answers
   `needsAuth` when git reports a blocked prompt, naming the row that needs it. A credential is

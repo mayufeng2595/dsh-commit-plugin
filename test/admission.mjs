@@ -11,9 +11,10 @@ import { apply } from '../index.js'
  * Install the plugin against a host whose connection service is `connection`,
  * and serve its route over a real loopback listener.
  * @param {object | undefined} connection - what `ctx.get('connection')` answers with.
+ * @param {object} [peer] - the admitted Peer the host passes to the handler.
  * @returns {Promise<{ origin: string, route: object, warnings: string[], close: () => Promise<void> }>} mounted surface.
  */
-async function mount(connection) {
+async function mount(connection, peer) {
   let route
   const warnings = []
   const ctx = {
@@ -27,7 +28,7 @@ async function mount(connection) {
   }
   apply(ctx, { agentCommit: 'forbid' })
 
-  const server = createServer((req, res) => { void route.handler(req, res) })
+  const server = createServer((req, res) => { void route.handler(req, res, peer) })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   return {
     origin: `http://127.0.0.1:${server.address().port}`,
@@ -106,6 +107,18 @@ await crashed.close()
 const admitted = await mount({ admit: () => ({ peer: { id: 'browser' } }) })
 assert.equal((await post(admitted.origin, 'config')).status, 200)
 await admitted.close()
+
+// Hosts from 0.3.0 on pass the admitted Peer to the handler. A host whose
+// `ctx.connection` would throw when reached through this plugin's fiber (its
+// traceable proxy resolves `connection.authentication` against the caller's
+// inject set) must still serve, because the host already authorized the route.
+const withPeer = await mount({
+  admit: () => { throw new Error('cannot get property "connection.authentication" without inject') },
+}, { id: 'browser' })
+assert.equal((await post(withPeer.origin, 'config')).status, 200)
+assert.equal(withPeer.warnings.length, 0)
+assert.equal((await post(withPeer.origin, 'config', CROSS_SITE)).status, 403)
+await withPeer.close()
 
 const deniedAdmission = await mount({ admit: () => ({ rejection: 401 }) })
 const denied = await post(deniedAdmission.origin, 'config')
